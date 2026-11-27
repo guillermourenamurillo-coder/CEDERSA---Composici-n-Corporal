@@ -1,8 +1,8 @@
-// Configuración de NextAuth para CEDERSA
 import type { NextAuthOptions } from "next-auth";
 import CredentialsProvider from "next-auth/providers/credentials";
 import bcrypt from "bcryptjs";
 import { db } from "@/lib/db";
+import { autoLinkUserToParticipant } from "@/lib/permissions";
 
 export const authOptions: NextAuthOptions = {
   providers: [
@@ -20,6 +20,11 @@ export const authOptions: NextAuthOptions = {
         if (!user || !user.active) return null;
         const valid = await bcrypt.compare(credentials.password, user.passwordHash);
         if (!valid) return null;
+        // Vincular automáticamente con Participant existente si el email coincide
+        // y la cuenta es rol USUARIO. Best-effort: no bloquea el login.
+        if (user.role === "USUARIO") {
+          await autoLinkUserToParticipant(user.id, user.email).catch(() => undefined);
+        }
         // Registro de auditoría de inicio de sesión
         await db.auditLog
           .create({

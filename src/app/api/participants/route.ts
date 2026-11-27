@@ -1,14 +1,19 @@
 import { NextRequest } from "next/server";
 import { db } from "@/lib/db";
-import { getAppSession, forbiddenResponse, unauthorizedResponse, logAction } from "@/lib/permissions";
+import {
+  getAppSession,
+  forbiddenResponse,
+  unauthorizedResponse,
+  logAction,
+  autoLinkParticipantByEmail,
+} from "@/lib/permissions";
 
-// GET /api/participants — lista de participantes (requiere EVALUADOR o ADMIN).
+// GET /api/participants — lista de participantes.
+// ADMIN, EVALUADOR e INVESTIGADOR ven todos. USUARIO no tiene acceso (usa /api/me/participant).
 export async function GET() {
   const user = await getAppSession();
   if (!user) return unauthorizedResponse();
-  if (user.role !== "ADMIN" && user.role !== "EVALUADOR" && user.role !== "INVESTIGADOR") {
-    return forbiddenResponse();
-  }
+  if (user.role === "USUARIO") return forbiddenResponse();
   const participants = await db.participant.findMany({
     orderBy: { createdAt: "desc" },
     include: { _count: { select: { measurements: true } } },
@@ -16,16 +21,28 @@ export async function GET() {
   return Response.json(participants);
 }
 
-// POST /api/participants — crear participante (EVALUADOR, ADMIN).
+// POST /api/participants — crear participante.
+// ADMIN, EVALUADOR e INVESTIGADOR pueden crear.
 export async function POST(req: NextRequest) {
   const user = await getAppSession();
   if (!user) return unauthorizedResponse();
-  if (user.role !== "ADMIN" && user.role !== "EVALUADOR") return forbiddenResponse();
+  if (user.role === "USUARIO") return forbiddenResponse();
   const body = await req.json();
   const required = ["fullName", "sex", "birthDate", "heightCm"];
   for (const f of required) {
     if (body[f] === undefined || body[f] === null || body[f] === "") {
       return Response.json({ error: `Campo requerido: ${f}` }, { status: 400 });
+    }
+  }
+  // Validar email único si se proporciona
+  const email = body.email ? body.email.toLowerCase().trim() : null;
+  if (email) {
+    const existing = await db.participant.findUnique({ where: { email } });
+    if (existing) {
+      return Response.json(
+        { error: "Ya existe un participante con ese correo electrónico." },
+        { status: 409 }
+      );
     }
   }
   const internalId = body.internalId || `P-${Date.now().toString(36).toUpperCase()}`;
@@ -34,6 +51,7 @@ export async function POST(req: NextRequest) {
       internalId,
       fullName: body.fullName,
       identification: body.identification || null,
+      email,
       sex: body.sex,
       birthDate: new Date(body.birthDate),
       heightCm: Number(body.heightCm),
@@ -43,8 +61,19 @@ export async function POST(req: NextRequest) {
       sport: body.sport || null,
       observations: body.observations || null,
       consentDataUse: !!body.consentDataUse,
+      linkedUserId: body.linkedUserId || null,
     },
   });
-  await logAction(user.id, "CREATE", `Participante creado: ${created.internalId} - ${created.fullName}`);
-  return Response.json(created, { status: 201 });
+  // Vincular automáticamente si hay email y coincide con una cuenta USUARIO.
+  if (email) {
+    await autoLinkParticipantByEmail(created.id, email);
+  }
+  await logAction(
+    user.id,
+    "CREATE",
+    `Participante creado: ${created.internalId} - ${created.fullName}`
+  );
+  // Recargar para incluir linkedUserId actualizado
+  const reloaded = await db.participant.findUnique({ where: { id: created.id } });
+  return Response.json(reloaded || created, { status: 201 });
 }

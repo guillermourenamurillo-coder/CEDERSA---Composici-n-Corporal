@@ -1,10 +1,13 @@
 import { db } from "@/lib/db";
-import { getAppSession, unauthorizedResponse } from "@/lib/permissions";
+import { getAppSession, unauthorizedResponse, forbiddenResponse } from "@/lib/permissions";
 
 // GET /api/dashboard/stats — resumen administrativo de CEDERSA.
+// ADMIN, EVALUADOR e INVESTIGADOR ven estadísticas agregadas.
+// USUARIO: 403 (no tiene acceso a estadísticas del centro).
 export async function GET() {
   const user = await getAppSession();
   if (!user) return unauthorizedResponse();
+  if (user.role === "USUARIO") return forbiddenResponse();
 
   const now = new Date();
   const startToday = new Date(now);

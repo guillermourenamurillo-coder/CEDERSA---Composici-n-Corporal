@@ -1,0 +1,72 @@
+import { NextRequest } from "next/server";
+import { db } from "@/lib/db";
+import {
+  getAppSession,
+  unauthorizedResponse,
+  notFoundResponse,
+} from "@/lib/permissions";
+
+// GET /api/me/measurements — devuelve las mediciones del USUARIO autenticado.
+// Solo aplica a rol USUARIO. Incluye la evolución completa con device y equation.
+export async function GET(req: NextRequest) {
+  const user = await getAppSession();
+  if (!user) return unauthorizedResponse();
+  if (user.role !== "USUARIO") {
+    return Response.json(
+      { error: "Este endpoint es exclusivo para rol USUARIO." },
+      { status: 403 }
+    );
+  }
+  // Buscar participante vinculado
+  const participant = await db.participant.findFirst({
+    where: {
+      OR: [
+        { linkedUserId: user.id },
+        { email: { equals: user.email, mode: "insensitive" } },
+      ],
+    },
+    select: { id: true },
+  });
+  if (!participant) {
+    return notFoundResponse(
+      "Aún no tiene evaluaciones vinculadas. Solicite al personal del centro que registre su correo en su ficha."
+    );
+  }
+  const url = new URL(req.url);
+  const range = url.searchParams.get("range") || "all";
+  const measurements = await db.measurement.findMany({
+    where: { participantId: participant.id },
+    orderBy: { measuredAt: "asc" },
+    include: {
+      device: { select: { manufacturer: true, model: true, biaType: true } },
+      equation: { select: { name: true, authors: true, year: true } },
+      conditions: true,
+    },
+    take: 200,
+  });
+
+  // Aplicar filtro de rango si no es "all"
+  let filtered = measurements;
+  if (range !== "all") {
+    const daysMap: Record<string, number> = {
+      "7d": 7,
+      "30d": 30,
+      "3m": 90,
+      "6m": 180,
+      "1a": 365,
+    };
+    const days = daysMap[range];
+    if (days) {
+      const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
+      filtered = measurements.filter(
+        (m) => new Date(m.measuredAt).getTime() >= cutoff
+      );
+    }
+  }
+
+  return Response.json({
+    participantId: participant.id,
+    measurements: filtered,
+    total: filtered.length,
+  });
+}

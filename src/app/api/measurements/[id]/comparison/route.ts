@@ -1,18 +1,28 @@
 import { NextRequest } from "next/server";
 import { db } from "@/lib/db";
-import { getAppSession, forbiddenResponse, unauthorizedResponse, notFoundResponse } from "@/lib/permissions";
+import {
+  getAppSession,
+  forbiddenResponse,
+  unauthorizedResponse,
+  notFoundResponse,
+  canViewParticipant,
+} from "@/lib/permissions";
 
 // Devuelve la medición actual, la anterior y los deltas.
+// USUARIO: solo de sus propias mediciones.
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const user = await getAppSession();
   if (!user) return unauthorizedResponse();
-  if (user.role === "USUARIO") return forbiddenResponse();
   const { id } = await params;
   const current = await db.measurement.findUnique({
     where: { id },
     include: { participant: true, device: true, equation: true, conditions: true },
   });
   if (!current) return notFoundResponse();
+  // USUARIO: verificar acceso al participante
+  if (user.role === "USUARIO" && !canViewParticipant(user, current.participant)) {
+    return forbiddenResponse("No tiene acceso a esta medición.");
+  }
   const history = await db.measurement.findMany({
     where: { participantId: current.participantId, measuredAt: { lt: current.measuredAt } },
     orderBy: { measuredAt: "desc" },

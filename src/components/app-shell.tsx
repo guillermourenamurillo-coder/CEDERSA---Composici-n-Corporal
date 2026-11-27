@@ -39,6 +39,7 @@ import { DashboardSection } from "@/components/sections/dashboard";
 import { ParticipantesSection } from "@/components/sections/participantes";
 import { NuevaEvaluacionSection } from "@/components/sections/nueva-evaluacion";
 import { EvolucionSection } from "@/components/sections/evolucion";
+import { MiEvolucionSection } from "@/components/sections/mi-evolucion";
 import { EcuacionesSection } from "@/components/sections/ecuaciones";
 import { DispositivosSection } from "@/components/sections/dispositivos";
 import { InvestigacionSection } from "@/components/sections/investigacion";
@@ -53,12 +54,15 @@ interface NavItem {
 }
 
 const NAV_ITEMS: NavItem[] = [
+  // Secciones exclusivas de USUARIO (persona evaluada)
+  { id: "mi-evolucion", label: "Mi evolución", icon: TrendingUp, roles: ["USUARIO"] },
+  // Secciones de personal del centro (no USUARIO)
   { id: "dashboard", label: "Dashboard", icon: LayoutDashboard, roles: ["ADMIN", "EVALUADOR", "INVESTIGADOR"] },
   { id: "participantes", label: "Participantes", icon: Users, roles: ["ADMIN", "EVALUADOR", "INVESTIGADOR"] },
   { id: "nueva-evaluacion", label: "Nueva Evaluación", icon: ClipboardPlus, roles: ["ADMIN", "EVALUADOR", "INVESTIGADOR"] },
   { id: "evolucion", label: "Evolución", icon: TrendingUp, roles: ["ADMIN", "EVALUADOR", "INVESTIGADOR"] },
-  { id: "ecuaciones", label: "Ecuaciones BIA", icon: Calculator, roles: ["ADMIN", "EVALUADOR", "INVESTIGADOR", "USUARIO"] },
-  { id: "dispositivos", label: "Dispositivos", icon: Cpu, roles: ["ADMIN", "EVALUADOR", "INVESTIGADOR", "USUARIO"] },
+  { id: "ecuaciones", label: "Ecuaciones BIA", icon: Calculator, roles: ["ADMIN", "EVALUADOR", "INVESTIGADOR"] },
+  { id: "dispositivos", label: "Dispositivos", icon: Cpu, roles: ["ADMIN", "EVALUADOR", "INVESTIGADOR"] },
   { id: "investigacion", label: "Investigación", icon: FlaskConical, roles: ["ADMIN", "INVESTIGADOR"] },
   { id: "reportes", label: "Reportes", icon: FileText, roles: ["ADMIN", "EVALUADOR", "INVESTIGADOR"] },
   { id: "ajustes", label: "Ajustes / Usuarios", icon: Settings, roles: ["ADMIN"] },
@@ -264,6 +268,8 @@ function renderSection(s: Section) {
       return <NuevaEvaluacionSection />;
     case "evolucion":
       return <EvolucionSection />;
+    case "mi-evolucion":
+      return <MiEvolucionSection />;
     case "ecuaciones":
       return <EcuacionesSection />;
     case "dispositivos":

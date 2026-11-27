@@ -6,12 +6,15 @@ import {
   unauthorizedResponse,
   notFoundResponse,
   logAction,
+  canViewParticipant,
 } from "@/lib/permissions";
 
+// GET /api/measurements/[id] — detalle de una medición.
+// ADMIN, EVALUADOR e INVESTIGADOR: acceso a cualquier medición.
+// USUARIO: solo sus propias mediciones (vinculadas por linkedUserId o email).
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const user = await getAppSession();
   if (!user) return unauthorizedResponse();
-  if (user.role === "USUARIO") return forbiddenResponse();
   const { id } = await params;
   const m = await db.measurement.findUnique({
     where: { id },
@@ -25,9 +28,15 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
     },
   });
   if (!m) return notFoundResponse();
+  // USUARIO: verificar que la medición pertenece a su participante vinculado.
+  if (user.role === "USUARIO" && !canViewParticipant(user, m.participant)) {
+    return forbiddenResponse("No tiene acceso a esta medición.");
+  }
   return Response.json(m);
 }
 
+// DELETE /api/measurements/[id] — eliminar medición.
+// Solo ADMIN.
 export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const user = await getAppSession();
   if (!user) return unauthorizedResponse();
@@ -39,3 +48,4 @@ export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ 
   await logAction(user.id, "DELETE", `Medición eliminada: ${id}`);
   return Response.json({ ok: true });
 }
+

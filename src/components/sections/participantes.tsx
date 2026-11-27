@@ -48,12 +48,14 @@ interface Participant {
   internalId: string;
   fullName: string;
   identification: string | null;
+  email: string | null;
   sex: string;
   birthDate: string;
   heightCm: number;
   populationCategory: string | null;
   isAthlete: boolean;
   consentDataUse: boolean;
+  linkedUserId: string | null;
   createdAt: string;
   _count?: { measurements: number };
 }
@@ -156,6 +158,19 @@ export function ParticipantesSection() {
                   <Input id="identification" name="identification" defaultValue={editing?.identification || ""} />
                 </div>
                 <div className="space-y-1.5">
+                  <Label htmlFor="email">Correo electrónico</Label>
+                  <Input
+                    id="email"
+                    name="email"
+                    type="email"
+                    placeholder="correo@ejemplo.com"
+                    defaultValue={editing?.email || ""}
+                  />
+                  <p className="text-[11px] text-muted-foreground">
+                    Si coincide con una cuenta USUARIO, se vinculará automáticamente.
+                  </p>
+                </div>
+                <div className="space-y-1.5">
                   <Label htmlFor="sex">Sexo *</Label>
                   <Select name="sex" defaultValue={editing?.sex || "MASCULINO"}>
                     <SelectTrigger id="sex"><SelectValue /></SelectTrigger>
@@ -215,6 +230,19 @@ export function ParticipantesSection() {
                   <Label htmlFor="consentDataUse" className="text-sm font-normal cursor-pointer">
                     Consentimiento para uso anónimo de datos en investigación
                   </Label>
+                </div>
+                <div className="col-span-2 space-y-1.5 border-t pt-3">
+                  <Label htmlFor="linkedUserId">Cuenta vinculada (rol USUARIO)</Label>
+                  <Input
+                    id="linkedUserId"
+                    name="linkedUserId"
+                    placeholder="ID de cuenta USUARIO o dejar vacío"
+                    defaultValue={editing?.linkedUserId || ""}
+                  />
+                  <p className="text-[11px] text-muted-foreground">
+                    Para vincular manualmente: pegue el ID de una cuenta con rol USUARIO.
+                    Para desvincular: borre el campo. La auto-vinculación por correo tiene prioridad.
+                  </p>
                 </div>
               </div>
               <DialogFooter>

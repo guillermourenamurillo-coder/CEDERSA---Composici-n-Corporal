@@ -7,6 +7,7 @@ export type Section =
   | "participantes"
   | "nueva-evaluacion"
   | "evolucion"
+  | "mi-evolucion"
   | "ecuaciones"
   | "dispositivos"
   | "investigacion"

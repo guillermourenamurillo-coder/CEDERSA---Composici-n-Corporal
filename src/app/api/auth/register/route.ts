@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
 import { db } from "@/lib/db";
+import { autoLinkUserToParticipant } from "@/lib/permissions";
 import bcrypt from "bcryptjs";
 
 // POST /api/auth/register — registro público de nuevas cuentas.
@@ -77,6 +78,9 @@ export async function POST(req: NextRequest) {
     } catch {
       // la bitácora no debe bloquear el registro
     }
+
+    // Vincular automáticamente con Participant existente si el email coincide.
+    await autoLinkUserToParticipant(user.id, user.email);
 
     return Response.json(
       {

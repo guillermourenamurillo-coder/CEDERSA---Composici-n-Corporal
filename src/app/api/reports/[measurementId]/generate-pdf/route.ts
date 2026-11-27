@@ -6,6 +6,7 @@ import {
   unauthorizedResponse,
   notFoundResponse,
   logAction,
+  canViewParticipant,
 } from "@/lib/permissions";
 import { generateMeasurementPdf } from "@/lib/pdf/generator";
 
@@ -14,13 +15,16 @@ import { generateMeasurementPdf } from "@/lib/pdf/generator";
 // En Vercel serverless el filesystem es efímero y read-only salvo /tmp.
 // Por eso devolvemos el PDF directamente como respuesta (streaming binary),
 // sin escribirlo a disco. El navegador lo descarga o abre en nueva pestaña.
+//
+// Permisos:
+// - ADMIN, EVALUADOR, INVESTIGADOR: cualquier medición.
+// - USUARIO: solo sus propias mediciones (vinculadas).
 export async function POST(
   _req: NextRequest,
   { params }: { params: Promise<{ measurementId: string }> }
 ) {
   const user = await getAppSession();
   if (!user) return unauthorizedResponse();
-  if (user.role === "USUARIO") return forbiddenResponse();
   const { measurementId } = await params;
   const measurement = await db.measurement.findUnique({
     where: { id: measurementId },
@@ -34,6 +38,11 @@ export async function POST(
     },
   });
   if (!measurement) return notFoundResponse();
+
+  // USUARIO: verificar que la medición pertenece a su participante vinculado.
+  if (user.role === "USUARIO" && !canViewParticipant(user, measurement.participant)) {
+    return forbiddenResponse("No tiene acceso a este reporte.");
+  }
 
   const pdfBuffer = generateMeasurementPdf(measurement as any);
 

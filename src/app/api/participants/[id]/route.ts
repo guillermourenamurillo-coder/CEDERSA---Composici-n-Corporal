@@ -6,8 +6,13 @@ import {
   unauthorizedResponse,
   notFoundResponse,
   logAction,
+  canViewParticipant,
+  autoLinkParticipantByEmail,
 } from "@/lib/permissions";
 
+// GET /api/participants/[id] — ficha completa del participante.
+// ADMIN, EVALUADOR e INVESTIGADOR: acceso a cualquier ficha.
+// USUARIO: solo su propia ficha (vinculada por linkedUserId o email).
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const user = await getAppSession();
   if (!user) return unauthorizedResponse();
@@ -22,22 +27,79 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
     },
   });
   if (!p) return notFoundResponse();
+  if (!canViewParticipant(user, p)) return forbiddenResponse("No tiene acceso a esta ficha.");
   return Response.json(p);
 }
 
+// PUT /api/participants/[id] — actualizar participante.
+// ADMIN, EVALUADOR e INVESTIGADOR pueden editar.
+// USUARIO: prohibido.
 export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const user = await getAppSession();
   if (!user) return unauthorizedResponse();
-  if (user.role !== "ADMIN" && user.role !== "EVALUADOR") return forbiddenResponse();
+  if (user.role === "USUARIO") return forbiddenResponse();
   const { id } = await params;
   const body = await req.json();
   const existing = await db.participant.findUnique({ where: { id } });
   if (!existing) return notFoundResponse();
+
+  // Email: validar unicidad si cambia
+  const newEmail =
+    body.email !== undefined
+      ? body.email
+        ? body.email.toLowerCase().trim()
+        : null
+      : existing.email;
+  if (newEmail && newEmail !== existing.email) {
+    const clash = await db.participant.findFirst({
+      where: { email: newEmail, NOT: { id } },
+    });
+    if (clash) {
+      return Response.json(
+        { error: "Ya existe un participante con ese correo electrónico." },
+        { status: 409 }
+      );
+    }
+  }
+
+  // linkedUserId: permitir vincular/desvincular manualmente
+  let linkedUserId = existing.linkedUserId;
+  if (body.linkedUserId !== undefined) {
+    if (body.linkedUserId === "" || body.linkedUserId === null) {
+      linkedUserId = null; // desvincular
+    } else {
+      // Verificar que la cuenta existe y es USUARIO
+      const linkedUser = await db.user.findUnique({
+        where: { id: body.linkedUserId },
+        select: { id: true, role: true },
+      });
+      if (!linkedUser || linkedUser.role !== "USUARIO") {
+        return Response.json(
+          { error: "La cuenta vinculada debe existir y tener rol USUARIO." },
+          { status: 400 }
+        );
+      }
+      // Verificar que no esté ya vinculada a otro participante
+      const otherLinked = await db.participant.findFirst({
+        where: { linkedUserId: body.linkedUserId, NOT: { id } },
+        select: { id: true },
+      });
+      if (otherLinked) {
+        return Response.json(
+          { error: "Esa cuenta ya está vinculada a otro participante." },
+          { status: 409 }
+        );
+      }
+      linkedUserId = body.linkedUserId;
+    }
+  }
+
   const updated = await db.participant.update({
     where: { id },
     data: {
       fullName: body.fullName ?? existing.fullName,
       identification: body.identification ?? existing.identification,
+      email: newEmail,
       sex: body.sex ?? existing.sex,
       birthDate: body.birthDate ? new Date(body.birthDate) : existing.birthDate,
       heightCm: body.heightCm ? Number(body.heightCm) : existing.heightCm,
@@ -47,12 +109,22 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
       sport: body.sport ?? existing.sport,
       observations: body.observations ?? existing.observations,
       consentDataUse: body.consentDataUse ?? existing.consentDataUse,
+      linkedUserId,
     },
   });
+
+  // Auto-vincular si hay email y no hay linkedUserId
+  if (newEmail && !linkedUserId) {
+    await autoLinkParticipantByEmail(id, newEmail);
+  }
+
   await logAction(user.id, "UPDATE", `Participante actualizado: ${updated.internalId}`);
-  return Response.json(updated);
+  const reloaded = await db.participant.findUnique({ where: { id } });
+  return Response.json(reloaded || updated);
 }
 
+// DELETE /api/participants/[id] — eliminar participante.
+// Solo ADMIN.
 export async function DELETE(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const user = await getAppSession();
   if (!user) return unauthorizedResponse();

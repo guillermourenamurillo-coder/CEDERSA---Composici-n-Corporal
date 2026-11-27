@@ -27,7 +27,8 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   const user = await getAppSession();
   if (!user) return unauthorizedResponse();
-  if (user.role !== "ADMIN" && user.role !== "EVALUADOR") return forbiddenResponse();
+  // ADMIN, EVALUADOR e INVESTIGADOR pueden registrar mediciones. USUARIO no.
+  if (user.role === "USUARIO") return forbiddenResponse();
   const body = await req.json();
   if (!body.participantId || !body.deviceId) {
     return Response.json({ error: "participantId y deviceId son requeridos" }, { status: 400 });

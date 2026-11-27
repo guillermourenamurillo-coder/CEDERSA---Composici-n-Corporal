@@ -38,6 +38,7 @@ model Participant {
   internalId         String   @unique
   fullName           String
   identification     String?
+  email              String?  @unique // correo opcional para vincular con cuenta USUARIO
   sex                Sex
   birthDate          DateTime
   heightCm           Float

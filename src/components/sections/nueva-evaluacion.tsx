@@ -73,6 +73,8 @@ interface Device {
   model: string;
   serialNumber: string | null;
   biaType: string;
+  // Frecuencias del equipo separadas por coma ("50" o "1,5,50,250,500").
+  frequenciesKHz: string | null;
 }
 
 interface Equation {
@@ -158,7 +160,10 @@ function NuevaEvaluacionInner() {
     reactanceXc: "",
     impedanceZ: "",
     phaseAngleDeg: "",
-    frequencyKHz: "50",
+    // Frecuencia de la medición: se llena solo cuando el dispositivo elegido
+    // mide a una única frecuencia; vacía = desconocida (el selector advierte
+    // cuándo conviene verificarla).
+    frequencyKHz: "",
     inbodyMuscleMass: "",
     inbodyFatMass: "",
     inbodyFatPercent: "",
@@ -168,6 +173,16 @@ function NuevaEvaluacionInner() {
     inbodyICW: "",
   });
   const [equationId, setEquationId] = useState<string>("");
+  // equationId vigente para las respuestas asincrónicas del selector: el
+  // efecto que dispara fetchSelection no depende de equationId, así que el
+  // cierre capturaría un valor viejo.
+  const equationIdRef = useRef(equationId);
+  useEffect(() => {
+    equationIdRef.current = equationId;
+  }, [equationId]);
+  // Frecuencia editada a mano por el evaluador: una vez editada, los cambios
+  // de dispositivo ya no la sobreescriben.
+  const frequencyEditedRef = useRef(false);
   const [selection, setSelection] = useState<SelectionResult | null>(null);
   const [preview, setPreview] = useState<any>(null);
   const [savedId, setSavedId] = useState<string | null>(null);
@@ -237,6 +252,17 @@ function NuevaEvaluacionInner() {
     setShowDeviceSelect(false);
   }, [dataOrigin, devices]);
 
+  // Frecuencia de la medición a partir del dispositivo elegido: si el equipo
+  // mide a una sola frecuencia, el campo se llena con ella; si es
+  // multifrecuencia o no reporta frecuencias, queda vacío (el selector ya
+  // advierte "Verifique que R y Xc se midieron a X kHz"). Solo se
+  // sobreescribe si el evaluador no la editó a mano.
+  useEffect(() => {
+    if (frequencyEditedRef.current) return;
+    const chosen = devicesArr.find((d) => d.id === deviceId);
+    setBia((b) => ({ ...b, frequencyKHz: deviceFrequencyKHz(chosen?.frequenciesKHz) }));
+  }, [deviceId, devices]);
+
   // Calcular calidad en base al checklist
   const qualityScore = useMemo(() => {
     const badFlags = ["recentExercise", "recentFood", "recentAlcohol", "edema"];
@@ -295,7 +321,28 @@ function NuevaEvaluacionInner() {
       if (r.ok) {
         const s: SelectionResult = await r.json();
         setSelection(s);
-        if (s.recommended && !equationId) setEquationId(s.recommended.id);
+        // Si la ecuación elegida quedó descartada al cambiar la frecuencia,
+        // el participante, el dispositivo o las variables, se reemplaza por
+        // la recomendada — o queda sin ecuación — avisando por toast. Si
+        // sigue siendo compatible (aunque no sea la recomendada, p. ej.
+        // elegida a mano), se mantiene tal cual.
+        const excludedPick = s.excluded?.find((x) => x.id === equationIdRef.current);
+        if (excludedPick) {
+          const motivo =
+            motivoExclusion(excludedPick.reason) +
+            (excludedPick.detail ? ` (${excludedPick.detail})` : "");
+          if (s.recommended) {
+            setEquationId(s.recommended.id);
+            toast.warning(
+              `La ecuación elegida se descartó (${motivo}). Se seleccionó: ${s.recommended.name}`
+            );
+          } else {
+            setEquationId("");
+            toast.warning(`La ecuación elegida se descartó (${motivo}). Queda sin ecuación.`);
+          }
+        } else if (s.recommended && !equationIdRef.current) {
+          setEquationId(s.recommended.id);
+        }
       }
     } catch {
       // ignore
@@ -748,7 +795,16 @@ function NuevaEvaluacionInner() {
               <NumField label="Reactancia Xc (ohm)" value={bia.reactanceXc} onChange={(v) => setBia({ ...bia, reactanceXc: v })} />
               <NumField label="Impedancia Z (ohm)" value={bia.impedanceZ} onChange={(v) => setBia({ ...bia, impedanceZ: v })} />
               <NumField label="Ángulo de fase (°)" value={bia.phaseAngleDeg} onChange={(v) => setBia({ ...bia, phaseAngleDeg: v })} />
-              <NumField label="Frecuencia (kHz)" value={bia.frequencyKHz} onChange={(v) => setBia({ ...bia, frequencyKHz: v })} />
+              <NumField
+                label="Frecuencia (kHz)"
+                value={bia.frequencyKHz}
+                onChange={(v) => {
+                  // Edición manual: a partir de aquí los cambios de
+                  // dispositivo no sobreescriben la frecuencia.
+                  frequencyEditedRef.current = true;
+                  setBia({ ...bia, frequencyKHz: v });
+                }}
+              />
             </div>
             <Separator />
             <div>
@@ -1045,6 +1101,17 @@ function motivoExclusion(reason: string): string {
     default:
       return reason;
   }
+}
+
+// Frecuencia con que se prellena el campo Frecuencia (kHz) según las
+// frecuencias del dispositivo: un equipo monofrecuencia llena el campo; uno
+// multifrecuencia o sin dato lo deja vacío (frecuencia desconocida).
+export function deviceFrequencyKHz(frequenciesKHz: string | null | undefined): string {
+  const freqs = (frequenciesKHz ?? "")
+    .split(",")
+    .map((s) => Number(s.trim()))
+    .filter((n) => Number.isFinite(n) && n > 0);
+  return freqs.length === 1 ? String(freqs[0]) : "";
 }
 
 function NumField({

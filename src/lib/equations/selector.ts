@@ -72,7 +72,7 @@ function variablesSatisfied(required: string, available: string[]): boolean {
 // Frecuencia: R y Xc medidos a otra frecuencia no son válidos para la
 // ecuación. Solo aplica cuando ambas frecuencias son conocidas; se admite
 // una diferencia de hasta 1 kHz (mismo equipamiento, redondeos).
-function frequencyExcluded(eq: Equation, input: SelectionInput): boolean {
+function frequencyExcluded(eq: Equation, input: { frequencyKHz?: number | null }): boolean {
   return (
     eq.frequencyKHz != null &&
     input.frequencyKHz != null &&
@@ -94,6 +94,21 @@ function hardExclude(eq: Equation, input: SelectionInput): ExcludeReason | null 
   if (!sexMatches(eq.sex, input.sex)) return "sexo";
   if (!ageMatches(eq.ageRangeMin, eq.ageRangeMax, input.age)) return "edad";
   if (!variablesSatisfied(eq.variablesRequired, input.variablesAvailable)) return "variables";
+  if (frequencyExcluded(eq, input)) return "frecuencia";
+  return null;
+}
+
+// Compatibilidad de una ecuación concreta con el participante y la medición:
+// los mismos criterios duros de la selección, expuestos para la defensa del
+// servidor en /api/measurements. No valida variables (quien la usa decide
+// qué variables exige por su cuenta). Devuelve el motivo de incompatibilidad
+// o null si la ecuación es compatible.
+export function equationIncompatibilityReason(
+  eq: Equation,
+  input: { sex: Sex; age: number; frequencyKHz?: number | null }
+): ExcludeReason | null {
+  if (!sexMatches(eq.sex, input.sex)) return "sexo";
+  if (!ageMatches(eq.ageRangeMin, eq.ageRangeMax, input.age)) return "edad";
   if (frequencyExcluded(eq, input)) return "frecuencia";
   return null;
 }

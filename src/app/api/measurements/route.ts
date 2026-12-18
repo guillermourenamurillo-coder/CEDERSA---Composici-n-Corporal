@@ -1,6 +1,8 @@
 import { NextRequest } from "next/server";
+import type { Equation } from "@prisma/client";
 import { db } from "@/lib/db";
 import { getAppSession, forbiddenResponse, unauthorizedResponse } from "@/lib/permissions";
+import { equationIncompatibilityReason, type ExcludeReason } from "@/lib/equations/selector";
 
 export async function GET(req: NextRequest) {
   const user = await getAppSession();
@@ -61,12 +63,37 @@ export async function POST(req: NextRequest) {
     calcPhaseAngle = (Math.atan(Xc / R) * 180) / Math.PI;
   }
   const eqId = body.equationId || null;
-  let equation = null;
+  let equation: Equation | null = null;
   if (eqId) {
     equation = await db.equation.findUnique({ where: { id: eqId } });
   }
+  const age = measuredAt.getFullYear() - participant.birthDate.getFullYear();
+  // Defensa en el servidor: la ecuación debe seguir siendo compatible con el
+  // sexo y la edad del participante y con la frecuencia de la medición
+  // (mismo criterio que el selector). Si no lo es, se rechaza con 400 en vez
+  // de calcular con ella.
+  if (equation) {
+    const freqRaw = body.frequencyKHz;
+    const measurementFrequencyKHz =
+      freqRaw === null || freqRaw === undefined || freqRaw === ""
+        ? null
+        : Number(freqRaw);
+    const reason = equationIncompatibilityReason(equation, {
+      sex: participant.sex,
+      age,
+      frequencyKHz:
+        measurementFrequencyKHz != null && Number.isFinite(measurementFrequencyKHz)
+          ? measurementFrequencyKHz
+          : null,
+    });
+    if (reason) {
+      return Response.json(
+        { error: incompatibilityMessage(equation, reason, age, measurementFrequencyKHz) },
+        { status: 400 }
+      );
+    }
+  }
   if (equation && R) {
-    const age = measuredAt.getFullYear() - participant.birthDate.getFullYear();
     const sexCode = participant.sex === "MASCULINO" ? 1 : 0;
     // Importa el calculador (server-side)
     const { computeEquationOutput, computeFM, computeFatPercent, computeFFMI, computeFMI } =
@@ -165,4 +192,38 @@ function normalizeConditions(c: any) {
   }
   out.notes = c.notes || null;
   return out;
+}
+
+// Mensaje claro de rechazo cuando la ecuación elegida no es compatible con
+// el participante o con la frecuencia de la medición.
+function incompatibilityMessage(
+  equation: Equation,
+  reason: ExcludeReason,
+  age: number,
+  measurementFrequencyKHz: number | null
+): string {
+  const eqName = `${equation.name} (${equation.year})`;
+  let detail: string;
+  if (reason === "sexo") {
+    const eqSex =
+      equation.sex === "MASCULINO"
+        ? "hombres"
+        : equation.sex === "FEMENINO"
+          ? "mujeres"
+          : "ambos sexos";
+    detail = `no es compatible con el sexo del participante (fue validada para ${eqSex})`;
+  } else if (reason === "edad") {
+    const range =
+      equation.ageRangeMin != null && equation.ageRangeMax != null
+        ? `${equation.ageRangeMin}-${equation.ageRangeMax} años`
+        : equation.ageRangeMin != null
+          ? `mayores de ${equation.ageRangeMin} años`
+          : equation.ageRangeMax != null
+            ? `menores de ${equation.ageRangeMax} años`
+            : "un rango de edad distinto";
+    detail = `fue validada para ${range} y el participante tiene ${age} años`;
+  } else {
+    detail = `fue validada a ${equation.frequencyKHz} kHz y la medición se registró a ${measurementFrequencyKHz} kHz (difieren en más de 1 kHz)`;
+  }
+  return `La ecuación ${eqName} ${detail}. Seleccione otra ecuación o guarde la medición sin ecuación.`;
 }

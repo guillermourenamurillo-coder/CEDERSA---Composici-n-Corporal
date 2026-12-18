@@ -31,6 +31,7 @@ import {
   ArrowRight,
   ArrowLeft,
   Check,
+  Cpu,
   Calculator,
   Info,
   Save,
@@ -59,6 +60,7 @@ interface Device {
   id: string;
   manufacturer: string;
   model: string;
+  serialNumber: string | null;
   biaType: string;
 }
 
@@ -123,6 +125,8 @@ function NuevaEvaluacionInner() {
   const [participantId, setParticipantId] = useState<string>(selectedParticipantId || "");
   const [deviceId, setDeviceId] = useState<string>("");
   const [dataOrigin, setDataOrigin] = useState<string>("MANUAL");
+  // Muestra el selector de dispositivo aun cuando haya selección automática.
+  const [showDeviceSelect, setShowDeviceSelect] = useState(false);
   const [checklist, setChecklist] = useState<Record<string, boolean>>({});
   const [qualityNotes, setQualityNotes] = useState("");
   const [bia, setBia] = useState({
@@ -157,12 +161,25 @@ function NuevaEvaluacionInner() {
     typeof navigator !== "undefined" && "serial" in navigator;
 
   const { data: participants } = useApiQuery<Participant[]>("/api/participants");
-  const { data: devices } = useApiQuery<Device[]>("/api/devices");
+  const { data: devices, isLoading: devicesLoading } =
+    useApiQuery<Device[]>("/api/devices");
   const { data: equations } = useApiQuery<Equation[]>("/api/equations");
 
   const participantsArr = Array.isArray(participants) ? participants : [];
   const devicesArr = Array.isArray(devices) ? devices : [];
   const equationsArr = Array.isArray(equations) ? equations : [];
+
+  // Dispositivos InBody 230: fabricante InBody y modelo que contenga "230",
+  // sin distinguir mayúsculas. Son los equipos válidos para la lectura por USB.
+  const inbody230Devices = useMemo(
+    () =>
+      devicesArr.filter(
+        (d) =>
+          d.manufacturer.toLowerCase().includes("inbody") &&
+          d.model.toLowerCase().includes("230")
+      ),
+    [devicesArr]
+  );
 
   const participant = useMemo(
     () => participantsArr.find((p) => p.id === participantId) || null,
@@ -172,6 +189,22 @@ function NuevaEvaluacionInner() {
   useEffect(() => {
     if (participantId) selectParticipant(participantId);
   }, [participantId, selectParticipant]);
+
+  // Selección automática del dispositivo según el origen de los datos:
+  // con USB se usa el InBody 230 registrado; con otros orígenes, si solo
+  // hay un dispositivo, se preselecciona. Al cambiar el origen se
+  // recalcula y se limpia el deviceId que ya no corresponda.
+  useEffect(() => {
+    setDeviceId((cur) => {
+      if (dataOrigin === "USB") {
+        if (inbody230Devices.length === 1) return inbody230Devices[0].id;
+        return inbody230Devices.some((d) => d.id === cur) ? cur : "";
+      }
+      if (devicesArr.length === 1) return devicesArr[0].id;
+      return !cur || devicesArr.some((d) => d.id === cur) ? cur : "";
+    });
+    setShowDeviceSelect(false);
+  }, [dataOrigin, devices]);
 
   // Calcular calidad en base al checklist
   const qualityScore = useMemo(() => {
@@ -441,16 +474,79 @@ function NuevaEvaluacionInner() {
           <CardContent className="space-y-4">
             <div>
               <Label>Dispositivo</Label>
-              <Select value={deviceId} onValueChange={setDeviceId}>
-                <SelectTrigger><SelectValue placeholder="Seleccione un dispositivo" /></SelectTrigger>
-                <SelectContent>
-                  {devicesArr.map((d) => (
-                    <SelectItem key={d.id} value={d.id}>
-                      {d.manufacturer} {d.model} ({d.biaType})
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              {devicesLoading ? (
+                <p className="text-sm text-muted-foreground px-1 py-2">Cargando dispositivos...</p>
+              ) : dataOrigin === "USB" ? (
+                inbody230Devices.length === 1 ? (
+                  <div className="rounded-md border border-input bg-muted/30 px-3 py-2.5 text-sm">
+                    <span className="font-medium">{usbDeviceLabel(inbody230Devices[0])}</span>
+                    {inbody230Devices[0].serialNumber && (
+                      <span className="ml-2 text-xs text-muted-foreground">
+                        S/N: {inbody230Devices[0].serialNumber}
+                      </span>
+                    )}
+                  </div>
+                ) : inbody230Devices.length > 1 ? (
+                  <Select value={deviceId} onValueChange={setDeviceId}>
+                    <SelectTrigger><SelectValue placeholder="Seleccione el InBody 230" /></SelectTrigger>
+                    <SelectContent>
+                      {inbody230Devices.map((d) => (
+                        <SelectItem key={d.id} value={d.id}>
+                          {d.manufacturer} {d.model}
+                          {d.serialNumber ? ` — S/N: ${d.serialNumber}` : ""} ({d.biaType})
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                ) : (
+                  <Alert variant="destructive">
+                    <AlertTriangle className="h-4 w-4" />
+                    <AlertTitle>No hay un InBody 230 registrado en Dispositivos</AlertTitle>
+                    <AlertDescription className="flex flex-col items-start gap-2">
+                      <span>Regístrelo antes de continuar.</span>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="w-fit"
+                        onClick={() => setSection("dispositivos")}
+                      >
+                        <Cpu className="w-4 h-4 mr-2" /> Ir a Dispositivos
+                      </Button>
+                    </AlertDescription>
+                  </Alert>
+                )
+              ) : devicesArr.length === 1 && !showDeviceSelect ? (
+                <div className="flex items-center justify-between gap-3 rounded-md border border-input bg-muted/30 px-3 py-2.5 text-sm">
+                  <span>
+                    <span className="font-medium">
+                      {devicesArr[0].manufacturer} {devicesArr[0].model} ({devicesArr[0].biaType})
+                    </span>
+                    {devicesArr[0].serialNumber && (
+                      <span className="ml-2 text-xs text-muted-foreground">
+                        S/N: {devicesArr[0].serialNumber}
+                      </span>
+                    )}
+                  </span>
+                  <button
+                    type="button"
+                    className="text-xs text-primary underline underline-offset-2 shrink-0"
+                    onClick={() => setShowDeviceSelect(true)}
+                  >
+                    Cambiar
+                  </button>
+                </div>
+              ) : (
+                <Select value={deviceId} onValueChange={setDeviceId}>
+                  <SelectTrigger><SelectValue placeholder="Seleccione un dispositivo" /></SelectTrigger>
+                  <SelectContent>
+                    {devicesArr.map((d) => (
+                      <SelectItem key={d.id} value={d.id}>
+                        {d.manufacturer} {d.model} ({d.biaType})
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
             </div>
             <div>
               <Label>Origen de los datos</Label>
@@ -854,4 +950,16 @@ function Info2({ label, value }: { label: string; value: string }) {
       <div className="text-sm font-medium capitalize">{value.replace("_", " ")}</div>
     </div>
   );
+}
+
+// Etiqueta fija del equipo de lectura directa por USB, p. ej. "InBody 230 (por USB)".
+// Evita repetir la marca cuando el modelo ya la incluye ("InBody InBody 230").
+function usbDeviceLabel(d: { manufacturer: string; model: string }) {
+  const brand = d.manufacturer.trim();
+  const model = d.model.trim();
+  const name =
+    brand && model.toLowerCase().includes(brand.toLowerCase())
+      ? model
+      : `${brand} ${model}`.trim();
+  return `${name} (por USB)`;
 }

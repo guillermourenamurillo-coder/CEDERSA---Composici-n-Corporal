@@ -4,6 +4,11 @@ import { jsPDF } from "jspdf";
 import autoTable from "jspdf-autotable";
 import type { Prisma } from "@prisma/client";
 import { NON_DIAGNOSTIC_FOOTER, HYDRATION_NOTE } from "@/lib/equations/hydration";
+import {
+  decodeInBodyRaw,
+  type DecodedInBody230,
+  type SegmentalValues,
+} from "@/lib/composition";
 
 type MeasurementWithRelations = Prisma.MeasurementGetPayload<{
   include: {
@@ -39,6 +44,68 @@ function computeAge(birthDate: Date | string, at: Date | string): number {
   const m = a.getMonth() - b.getMonth();
   if (m < 0 || (m === 0 && a.getDate() < b.getDate())) age--;
   return age;
+}
+
+// Frecuencia reportada: la de la medición; si no, las del dispositivo
+// ("20,100" → "20 y 100 kHz"); si tampoco, "—".
+function frequencyLabel(freqKHz: number | null, deviceFreqs: string | null | undefined): string {
+  if (freqKHz != null) return `${freqKHz} kHz`;
+  const parts = (deviceFreqs || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return "—";
+  if (parts.length === 1) return `${parts[0]} kHz`;
+  return `${parts.slice(0, -1).join(", ")} y ${parts[parts.length - 1]} kHz`;
+}
+
+// IMC con el peso y la estatura de la medición (o, si no hay, la de la ficha).
+function measurementImc(
+  m: { weightKg: number | null; heightCm: number | null },
+  participantHeightCm: number | null | undefined
+): number | null {
+  const h = m.heightCm != null ? m.heightCm : participantHeightCm ?? null;
+  if (m.weightKg == null || h == null || h <= 0) return null;
+  const hm = h / 100;
+  return m.weightKg / (hm * hm);
+}
+
+// Filas del análisis segmentario del InBody 230 (nombres tal como los guarda
+// toMeasurementFields). Si a un segmento le falta un dato, se omite la fila
+// sin fallar (evaluaciones antiguas).
+const SEGMENT_ROWS: [keyof SegmentalValues, string][] = [
+  ["rightArm", "Brazo der."],
+  ["leftArm", "Brazo izq."],
+  ["trunk", "Tronco"],
+  ["rightLeg", "Pierna der."],
+  ["leftLeg", "Pierna izq."],
+];
+
+function buildSegmentalRows(decoded: DecodedInBody230 | null): string[][] {
+  if (!decoded?.segmental || !decoded.impedance) return [];
+  const rows: string[][] = [];
+  for (const [key, label] of SEGMENT_ROWS) {
+    const leanKg = decoded.segmental.leanKg?.[key];
+    const leanPct = decoded.segmental.leanPct?.[key];
+    const fatKg = decoded.segmental.fatKg?.[key];
+    const fatPct = decoded.segmental.fatPct?.[key];
+    const z20 = decoded.impedance["20"]?.[key];
+    const z100 = decoded.impedance["100"]?.[key];
+    const missing = [leanKg, leanPct, fatKg, fatPct, z20, z100].some(
+      (v) => v === null || v === undefined || !Number.isFinite(v)
+    );
+    if (missing) continue;
+    rows.push([
+      label,
+      fmt(leanKg),
+      fmt(leanPct, " %"),
+      fmt(fatKg),
+      fmt(fatPct, " %"),
+      fmt(z20),
+      fmt(z100),
+    ]);
+  }
+  return rows;
 }
 
 export function generateMeasurementPdf(measurement: MeasurementWithRelations): Buffer {
@@ -82,6 +149,9 @@ export function generateMeasurementPdf(measurement: MeasurementWithRelations): B
       ["Sexo", p.sex],
       ["Edad al medir", `${age} años`],
       ["Altura", fmt(p.heightCm, " cm")],
+      // Peso e IMC de la medición (estatura de la medición o de la ficha).
+      ["Peso", fmt(measurement.weightKg, " kg")],
+      ["IMC", fmt(measurementImc(measurement, p.heightCm), " kg/m²")],
       ["Categoría", p.populationCategory || "—"],
       ["Fecha de medición", fmtDate(measurement.measuredAt)],
       ["Evaluador", measurement.evaluator.name],
@@ -104,7 +174,7 @@ export function generateMeasurementPdf(measurement: MeasurementWithRelations): B
     body: [
       ["Fabricante / Modelo", `${measurement.device.manufacturer} ${measurement.device.model}`],
       ["Tipo de BIA", measurement.device.biaType],
-      ["Frecuencia", measurement.frequencyKHz ? `${measurement.frequencyKHz} kHz` : "—"],
+      ["Frecuencia", frequencyLabel(measurement.frequencyKHz, measurement.device.frequenciesKHz)],
       ["Origen de datos", measurement.dataOrigin],
     ],
     theme: "striped",
@@ -146,24 +216,86 @@ export function generateMeasurementPdf(measurement: MeasurementWithRelations): B
   doc.setTextColor(20);
   doc.text("4. Resultados proporcionados por el dispositivo InBody", margin, y);
   y += 14;
+  // Bloque decodificado del InBody 230 (solo lo entrega la lectura por USB).
+  const decoded = decodeInBodyRaw(measurement.inbodyRawJson);
+  const inbodyRows: [string, string][] = [
+    ["Masa muscular (kg)", fmt(measurement.inbodyMuscleMass)],
+    ["Masa grasa (kg)", fmt(measurement.inbodyFatMass)],
+    ["% de grasa", fmt(measurement.inbodyFatPercent, " %")],
+    [
+      "Grasa visceral",
+      measurement.inbodyVisceralFat != null
+        ? fmt(measurement.inbodyVisceralFat)
+        : decoded
+          ? "No disponible por USB (copiar de la pantalla del InBody)"
+          : "—",
+    ],
+    ["Agua corporal total (L)", fmt(measurement.inbodyTBW)],
+    ["Agua extracelular (L)", fmt(measurement.inbodyECW)],
+    ["Agua intracelular (L)", fmt(measurement.inbodyICW)],
+  ];
+  if (decoded) {
+    const extra: [string, number | null | undefined][] = [
+      ["Masa libre de grasa (kg)", decoded.ffmKg],
+      ["Masa magra blanda (kg)", decoded.softLeanMassKg],
+      ["Proteína (kg)", decoded.proteinKg],
+      ["Minerales (kg)", decoded.mineralKg],
+      ["Masa muscular esquelética (kg)", decoded.smmKg],
+      ["IMC según el equipo", decoded.bmi],
+      ["Índice cintura-cadera", decoded.whr],
+      ["Metabolismo basal (kcal)", decoded.bmrKcal],
+      ["Peso objetivo (kg)", decoded.targetWeightKg],
+      ["Control de peso (kg)", decoded.weightControlKg],
+      ["Control de grasa (kg)", decoded.fatControlKg],
+      ["Control de músculo (kg)", decoded.muscleControlKg],
+    ];
+    for (const [label, v] of extra) {
+      if (v === null || v === undefined || !Number.isFinite(v)) continue;
+      inbodyRows.push([label, fmt(v)]);
+    }
+  }
   autoTable(doc, {
     startY: y,
     head: [["Variable", "Valor"]],
-    body: [
-      ["Masa muscular (kg)", fmt(measurement.inbodyMuscleMass)],
-      ["Masa grasa (kg)", fmt(measurement.inbodyFatMass)],
-      ["% de grasa", fmt(measurement.inbodyFatPercent, " %")],
-      ["Grasa visceral", fmt(measurement.inbodyVisceralFat)],
-      ["Agua corporal total (L)", fmt(measurement.inbodyTBW)],
-      ["Agua extracelular (L)", fmt(measurement.inbodyECW)],
-      ["Agua intracelular (L)", fmt(measurement.inbodyICW)],
-    ],
+    body: inbodyRows,
     theme: "striped",
     headStyles: { fillColor: [224, 123, 0], textColor: 255, fontSize: 9 }, // naranja CEDERSA (InBody)
     bodyStyles: { fontSize: 9 },
     margin: { left: margin, right: margin },
   });
-  y = (doc as any).lastAutoTable.finalY + 6;
+  y = (doc as any).lastAutoTable.finalY + 10;
+
+  // Análisis segmentario (masa magra, masa grasa e impedancia por segmento).
+  // pageBreak "avoid": la tabla no se corta a la mitad; salta completa de página.
+  const segmentalRows = buildSegmentalRows(decoded);
+  if (segmentalRows.length > 0) {
+    doc.setFontSize(8);
+    doc.setTextColor(120);
+    doc.text("Análisis segmentario:", margin, y);
+    y += 12;
+    autoTable(doc, {
+      startY: y,
+      head: [
+        [
+          "Segmento",
+          "Masa magra (kg)",
+          "Masa magra (%)",
+          "Masa grasa (kg)",
+          "Masa grasa (%)",
+          "Z 20 kHz (ohm)",
+          "Z 100 kHz (ohm)",
+        ],
+      ],
+      body: segmentalRows,
+      theme: "striped",
+      headStyles: { fillColor: [224, 123, 0], textColor: 255, fontSize: 8 },
+      bodyStyles: { fontSize: 8 },
+      margin: { left: margin, right: margin },
+      pageBreak: "avoid",
+      rowPageBreak: "avoid",
+    });
+    y = (doc as any).lastAutoTable.finalY + 6;
+  }
   doc.setFontSize(8);
   doc.setTextColor(120);
   doc.text("Resultado proporcionado por el dispositivo InBody.", margin, y);
@@ -175,45 +307,57 @@ export function generateMeasurementPdf(measurement: MeasurementWithRelations): B
   doc.text("5. Estimación científica (calculada mediante ecuación)", margin, y);
   y += 14;
   const eq = measurement.equation;
-  const seeLine =
-    eq?.see && measurement.calcFFM
-      ? `Incertidumbre aproximada: ± ${(eq.see).toFixed(2)} kg (SEE)`
-      : "Incertidumbre no disponible (sin SEE reportado).";
-  autoTable(doc, {
-    startY: y,
-    head: [["Variable", "Valor"]],
-    body: [
-      ["Índice de resistencia H²/R", fmt(measurement.calcResistanceIndex, " cm²/ohm")],
-      ["Masa libre de grasa (kg)", fmt(measurement.calcFFM)],
-      ["Masa grasa (kg)", fmt(measurement.calcFM)],
-      ["% de grasa", fmt(measurement.calcFatPercent, " %")],
-      ["FFMI (kg/m²)", fmt(measurement.calcFFMI)],
-      ["FMI (kg/m²)", fmt(measurement.calcFMI)],
-      ["Ángulo de fase (°)", fmt(measurement.calcPhaseAngle)],
-      ["Agua corporal total (kg)", fmt(measurement.calcTBW)],
-    ],
-    theme: "striped",
-    headStyles: { fillColor: [200, 16, 46], textColor: 255, fontSize: 9 }, // rojo CEDERSA (científico)
-    bodyStyles: { fontSize: 9 },
-    margin: { left: margin, right: margin },
-  });
-  y = (doc as any).lastAutoTable.finalY + 6;
-  doc.setFontSize(8);
-  doc.setTextColor(120);
-  if (eq) {
-    doc.text(
-      `Ecuación: ${eq.authors} (${eq.year}). ${eq.name}.`,
-      margin,
-      y
-    );
-    y += 10;
-    doc.text(`Referencia: ${eq.reference}${eq.doi ? ` · DOI: ${eq.doi}` : ""}`, margin, y);
-    y += 10;
-    doc.text(`Fórmula: ${eq.formula}`, margin, y);
-    y += 10;
+  if (measurement.resistanceR == null) {
+    // InBody 230 por USB: sin R de cuerpo entero la ecuación no aplica.
+    // En lugar de la tabla de guiones, un solo párrafo explicativo.
+    doc.setFontSize(9);
+    doc.setTextColor(40);
+    const noRParagraph =
+      "No aplica: el InBody 230 no entrega resistencia (R) ni reactancia (Xc) de cuerpo entero, que la ecuación necesita. Los resultados de esta evaluación son los del dispositivo (sección 4).";
+    const wrapped = doc.splitTextToSize(noRParagraph, pageWidth - margin * 2);
+    doc.text(wrapped, margin, y);
+    y += wrapped.length * 12 + 4;
+  } else {
+    const seeLine =
+      eq?.see && measurement.calcFFM
+        ? `Incertidumbre aproximada: ± ${(eq.see).toFixed(2)} kg (SEE)`
+        : "Incertidumbre no disponible (sin SEE reportado).";
+    autoTable(doc, {
+      startY: y,
+      head: [["Variable", "Valor"]],
+      body: [
+        ["Índice de resistencia H²/R", fmt(measurement.calcResistanceIndex, " cm²/ohm")],
+        ["Masa libre de grasa (kg)", fmt(measurement.calcFFM)],
+        ["Masa grasa (kg)", fmt(measurement.calcFM)],
+        ["% de grasa", fmt(measurement.calcFatPercent, " %")],
+        ["FFMI (kg/m²)", fmt(measurement.calcFFMI)],
+        ["FMI (kg/m²)", fmt(measurement.calcFMI)],
+        ["Ángulo de fase (°)", fmt(measurement.calcPhaseAngle)],
+        ["Agua corporal total (kg)", fmt(measurement.calcTBW)],
+      ],
+      theme: "striped",
+      headStyles: { fillColor: [200, 16, 46], textColor: 255, fontSize: 9 }, // rojo CEDERSA (científico)
+      bodyStyles: { fontSize: 9 },
+      margin: { left: margin, right: margin },
+    });
+    y = (doc as any).lastAutoTable.finalY + 6;
+    doc.setFontSize(8);
+    doc.setTextColor(120);
+    if (eq) {
+      doc.text(
+        `Ecuación: ${eq.authors} (${eq.year}). ${eq.name}.`,
+        margin,
+        y
+      );
+      y += 10;
+      doc.text(`Referencia: ${eq.reference}${eq.doi ? ` · DOI: ${eq.doi}` : ""}`, margin, y);
+      y += 10;
+      doc.text(`Fórmula: ${eq.formula}`, margin, y);
+      y += 10;
+    }
+    doc.text(seeLine, margin, y);
+    y += 14;
   }
-  doc.text(seeLine, margin, y);
-  y += 14;
 
   // Interpretación
   doc.setFontSize(11);

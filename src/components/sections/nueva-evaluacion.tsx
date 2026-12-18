@@ -332,6 +332,10 @@ function NuevaEvaluacionInner() {
       ...Object.fromEntries(
         Object.entries(bia).filter(([, v]) => v !== "").map(([k, v]) => [k, Number(v)])
       ),
+      // El InBody 230 por USB mide a 20 y 100 kHz (impedancias segmentarias);
+      // no hay una frecuencia única de cuerpo entero que reportar: se guarda
+      // null y el reporte muestra las frecuencias del dispositivo.
+      ...(dataOrigin === "USB" ? { frequencyKHz: null } : {}),
       heightCm: computed?.heightCm,
       dataOrigin,
       // Campos extendidos que solo entrega la lectura directa por USB.

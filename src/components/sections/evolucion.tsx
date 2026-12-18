@@ -42,6 +42,11 @@ import { TrendingUp, ArrowDown, ArrowUp, Minus } from "lucide-react";
 import { useAppStore } from "@/stores/app-store";
 import { AccessRestricted } from "@/components/access-restricted";
 import { fmt, fmtDate, QualityBadge } from "./_shared";
+import {
+  effectiveComposition,
+  type CompositionSource,
+  type EffectiveComposition,
+} from "@/lib/composition";
 
 interface Participant {
   id: string;
@@ -56,6 +61,7 @@ interface Measurement {
   id: string;
   measuredAt: string;
   weightKg: number | null;
+  heightCm: number | null;
   resistanceR: number | null;
   reactanceXc: number | null;
   phaseAngleDeg: number | null;
@@ -63,6 +69,7 @@ interface Measurement {
   inbodyFatPercent: number | null;
   inbodyMuscleMass: number | null;
   inbodyTBW: number | null;
+  inbodyRawJson: string | null;
   calcFFM: number | null;
   calcFM: number | null;
   calcFatPercent: number | null;
@@ -132,17 +139,39 @@ function EvolucionInner() {
     return sorted.filter((m) => new Date(m.measuredAt).getTime() >= cutoff);
   }, [fullParticipant, range]);
 
-  const chartData = measurements.map((m) => ({
+  // Valores efectivos por medición: si la ecuación no calculó (calc* null,
+  // p. ej. InBody 230 por USB), se usa el valor del InBody y se marca la
+  // fuente. Nunca se mezclan en silencio valores de ambas procedencias.
+  const effList = useMemo(
+    () => measurements.map((m) => effectiveComposition(m, participant?.heightCm)),
+    [measurements, participant]
+  );
+
+  const mixedSources =
+    effList.some((e) => e.source === "InBody") &&
+    effList.some((e) => e.source === "Ecuación");
+
+  const chartData = measurements.map((m, i) => ({
     fecha: new Date(m.measuredAt).toLocaleDateString("es-CR", { day: "2-digit", month: "2-digit", year: "2-digit" }),
-    "Masa libre de grasa (kg)": m.calcFFM ?? null,
-    "Masa grasa (kg)": m.calcFM ?? null,
-    "% Grasa": m.calcFatPercent ?? null,
-    "FFMI (kg/m²)": m.calcFFMI ?? null,
+    "Masa libre de grasa (kg)": effList[i].ffm,
+    "Masa grasa (kg)": effList[i].fm,
+    "% Grasa": effList[i].fatPercent,
+    "FFMI (kg/m²)": effList[i].ffmi,
+    "Masa muscular esquelética (kg)": effList[i].muscleMass,
     "Peso (kg)": m.weightKg ?? null,
   }));
 
   const first = measurements[0] || null;
+  const prev = measurements.length >= 2 ? measurements[measurements.length - 2] : null;
   const last = measurements[measurements.length - 1] || null;
+  const effFirst = effList[0] || null;
+  const effPrev = measurements.length >= 2 ? effList[measurements.length - 2] || null : null;
+  const effLast = measurements.length > 0 ? effList[measurements.length - 1] || null : null;
+
+  const historyRows = useMemo(
+    () => measurements.map((m, i) => ({ m, eff: effList[i] })).reverse(),
+    [measurements, effList]
+  );
 
   return (
     <div className="space-y-6">
@@ -217,7 +246,14 @@ function EvolucionInner() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    <ComparisonRows first={first} last={last} measurements={measurements} />
+                    <ComparisonRows
+                      first={first}
+                      prev={prev}
+                      last={last}
+                      effFirst={effFirst}
+                      effPrev={effPrev}
+                      effLast={effLast}
+                    />
                   </TableBody>
                 </Table>
               </div>
@@ -230,6 +266,14 @@ function EvolucionInner() {
               <CardDescription>
                 Variables seleccionadas a lo largo del tiempo.
               </CardDescription>
+              <p className="text-xs text-muted-foreground">
+                Los puntos de mediciones InBody usan los valores del equipo; los demás, la ecuación seleccionada.
+              </p>
+              {mixedSources && (
+                <div className="text-xs text-muted-foreground bg-muted border border-border rounded-md px-3 py-2">
+                  Hay mediciones de distinta fuente: compárelas con cautela.
+                </div>
+              )}
             </CardHeader>
             <CardContent>
               <div className="h-80">
@@ -245,6 +289,7 @@ function EvolucionInner() {
                     <Legend wrapperStyle={{ fontSize: 12 }} />
                     <Line type="monotone" dataKey="Masa libre de grasa (kg)" stroke="#0f766e" strokeWidth={2} connectNulls />
                     <Line type="monotone" dataKey="Masa grasa (kg)" stroke="#db2777" strokeWidth={2} connectNulls />
+                    <Line type="monotone" dataKey="Masa muscular esquelética (kg)" stroke="#e07b00" strokeWidth={2} connectNulls />
                     <Line type="monotone" dataKey="FFMI (kg/m²)" stroke="#059669" strokeWidth={2} connectNulls />
                     <Line type="monotone" dataKey="Peso (kg)" stroke="#64748b" strokeWidth={2} connectNulls strokeDasharray="4 2" />
                   </LineChart>
@@ -268,18 +313,22 @@ function EvolucionInner() {
                       <TableHead>% Grasa</TableHead>
                       <TableHead>FFM</TableHead>
                       <TableHead>FFMI</TableHead>
+                      <TableHead>Fuente</TableHead>
                       <TableHead>Ecuación</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {[...measurements].reverse().map((m) => (
+                    {historyRows.map(({ m, eff }) => (
                       <TableRow key={m.id}>
                         <TableCell className="text-sm">{fmtDate(m.measuredAt)}</TableCell>
                         <TableCell><QualityBadge score={m.qualityScore} /></TableCell>
                         <TableCell className="text-sm">{fmt(m.weightKg, 1, " kg")}</TableCell>
-                        <TableCell className="text-sm">{fmt(m.calcFatPercent ?? m.inbodyFatPercent, 1, " %")}</TableCell>
-                        <TableCell className="text-sm">{fmt(m.calcFFM, 1, " kg")}</TableCell>
-                        <TableCell className="text-sm">{fmt(m.calcFFMI, 1)}</TableCell>
+                        <TableCell className="text-sm">{fmt(eff.fatPercent, 1, " %")}</TableCell>
+                        <TableCell className="text-sm">{fmt(eff.ffm, 1, " kg")}</TableCell>
+                        <TableCell className="text-sm">{fmt(eff.ffmi, 1)}</TableCell>
+                        <TableCell className="text-xs text-muted-foreground">
+                          {eff.source ?? "—"}
+                        </TableCell>
                         <TableCell className="text-xs text-muted-foreground">
                           {m.equation ? `${m.equation.authors.split(",")[0]} (${m.equation.year})` : "—"}
                         </TableCell>
@@ -306,40 +355,101 @@ function EvolucionInner() {
 
 function ComparisonRows({
   first,
+  prev,
   last,
-  measurements,
+  effFirst,
+  effPrev,
+  effLast,
 }: {
   first: Measurement | null;
+  prev: Measurement | null;
   last: Measurement | null;
-  measurements: Measurement[];
+  effFirst: EffectiveComposition | null;
+  effPrev: EffectiveComposition | null;
+  effLast: EffectiveComposition | null;
 }) {
-  const prev = measurements.length >= 2 ? measurements[measurements.length - 2] : null;
-  const fields: { key: keyof Measurement; label: string; suffix?: string; digits?: number }[] = [
-    { key: "weightKg", label: "Peso", suffix: " kg" },
-    { key: "calcFFM", label: "Masa libre de grasa", suffix: " kg" },
-    { key: "calcFM", label: "Masa grasa", suffix: " kg" },
-    { key: "calcFatPercent", label: "% grasa", suffix: " %" },
-    { key: "calcFFMI", label: "FFMI", suffix: " kg/m²" },
-    { key: "calcFMI", label: "FMI", suffix: " kg/m²" },
-    { key: "calcTBW", label: "Agua corporal total", suffix: " kg" },
-    { key: "calcPhaseAngle", label: "Ángulo de fase", suffix: "°", digits: 2 },
-    { key: "resistanceR", label: "Resistencia R", suffix: " ohm" },
+  interface RowDef {
+    label: string;
+    suffix?: string;
+    digits?: number;
+    first: number | null;
+    prev: number | null;
+    last: number | null;
+    firstSource?: CompositionSource | null;
+    lastSource?: CompositionSource | null;
+  }
+  const rows: RowDef[] = [
+    {
+      label: "Peso",
+      suffix: " kg",
+      first: first?.weightKg ?? null,
+      prev: prev?.weightKg ?? null,
+      last: last?.weightKg ?? null,
+    },
+    {
+      label: "Masa libre de grasa",
+      suffix: " kg",
+      first: effFirst?.ffm ?? null,
+      prev: effPrev?.ffm ?? null,
+      last: effLast?.ffm ?? null,
+      firstSource: effFirst?.ffmSource ?? null,
+      lastSource: effLast?.ffmSource ?? null,
+    },
+    {
+      label: "Masa grasa",
+      suffix: " kg",
+      first: effFirst?.fm ?? null,
+      prev: effPrev?.fm ?? null,
+      last: effLast?.fm ?? null,
+      firstSource: effFirst?.fmSource ?? null,
+      lastSource: effLast?.fmSource ?? null,
+    },
+    {
+      label: "% grasa",
+      suffix: " %",
+      first: effFirst?.fatPercent ?? null,
+      prev: effPrev?.fatPercent ?? null,
+      last: effLast?.fatPercent ?? null,
+      firstSource: effFirst?.fatPercentSource ?? null,
+      lastSource: effLast?.fatPercentSource ?? null,
+    },
+    {
+      label: "FFMI",
+      suffix: " kg/m²",
+      first: effFirst?.ffmi ?? null,
+      prev: effPrev?.ffmi ?? null,
+      last: effLast?.ffmi ?? null,
+      firstSource: effFirst?.ffmiSource ?? null,
+      lastSource: effLast?.ffmiSource ?? null,
+    },
+    { label: "FMI", suffix: " kg/m²", first: first?.calcFMI ?? null, prev: prev?.calcFMI ?? null, last: last?.calcFMI ?? null },
+    { label: "Agua corporal total", suffix: " kg", first: first?.calcTBW ?? null, prev: prev?.calcTBW ?? null, last: last?.calcTBW ?? null },
+    { label: "Ángulo de fase", suffix: "°", digits: 2, first: first?.calcPhaseAngle ?? null, prev: prev?.calcPhaseAngle ?? null, last: last?.calcPhaseAngle ?? null },
+    { label: "Resistencia R", suffix: " ohm", first: first?.resistanceR ?? null, prev: prev?.resistanceR ?? null, last: last?.resistanceR ?? null },
   ];
   return (
     <>
-      {fields.map((f) => {
-        const fv = first ? (first[f.key] as number | null) : null;
-        const pv = prev ? (prev[f.key] as number | null) : null;
-        const lv = last ? (last[f.key] as number | null) : null;
-        const delta = typeof pv === "number" && typeof lv === "number" ? lv - pv : null;
-        const pct = delta !== null && pv !== 0 ? (delta / pv) * 100 : null;
+      {rows.map((f) => {
+        const delta =
+          typeof f.prev === "number" && typeof f.last === "number" ? f.last - f.prev : null;
+        const pct = delta !== null && f.prev !== 0 ? (delta / f.prev) * 100 : null;
         const digits = f.digits ?? 1;
+        // Origen de la primera frente a la última: se muestra solo si difiere.
+        const sourceNote =
+          f.firstSource && f.lastSource && f.firstSource !== f.lastSource
+            ? `Primera: ${f.firstSource} · Actual: ${f.lastSource}`
+            : null;
         return (
-          <TableRow key={f.key as string}>
-            <TableCell className="font-medium text-sm">{f.label}</TableCell>
-            <TableCell className="text-sm">{fmt(fv, digits, f.suffix)}</TableCell>
-            <TableCell className="text-sm">{fmt(pv, digits, f.suffix)}</TableCell>
-            <TableCell className="text-sm">{fmt(lv, digits, f.suffix)}</TableCell>
+          <TableRow key={f.label}>
+            <TableCell className="font-medium text-sm">
+              {f.label}
+              {sourceNote && (
+                <div className="text-[10px] font-normal text-muted-foreground">{sourceNote}</div>
+              )}
+            </TableCell>
+            <TableCell className="text-sm">{fmt(f.first, digits, f.suffix)}</TableCell>
+            <TableCell className="text-sm">{fmt(f.prev, digits, f.suffix)}</TableCell>
+            <TableCell className="text-sm">{fmt(f.last, digits, f.suffix)}</TableCell>
             <TableCell>
               <DeltaBadge delta={delta} digits={digits} />
             </TableCell>

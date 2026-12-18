@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef, type Ref } from "react";
 import { useSession } from "next-auth/react";
 import { useApiQuery } from "@/hooks/use-api-query";
 import {
@@ -25,6 +25,16 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Textarea } from "@/components/ui/textarea";
 import { Separator } from "@/components/ui/separator";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { toast } from "sonner";
 import {
   ClipboardPlus,
@@ -159,6 +169,11 @@ function NuevaEvaluacionInner() {
   // CEDERSA recibió el resultado (o en que se pulsó Aplicar, en la importación
   // del último resultado). Nunca se usa el reloj del InBody.
   const [usbMeasuredAt, setUsbMeasuredAt] = useState<string | null>(null);
+  // Confirmación al guardar por USB sin grasa visceral: el InBody 230 no la
+  // envía y se anota a mano. Con otros orígenes o el campo lleno, directo.
+  const [confirmSkipVisceral, setConfirmSkipVisceral] = useState(false);
+  // Referencia al campo Grasa visceral (paso Bioimpedancia) para el foco.
+  const visceralFatRef = useRef<HTMLInputElement>(null);
 
   // Web Serial solo está disponible en Chrome/Edge (y en contexto seguro).
   const serialSupported =
@@ -371,6 +386,27 @@ function NuevaEvaluacionInner() {
     } catch (e: any) {
       toast.error(e.message);
     }
+  }
+
+  // Guardar evaluación: por USB con la grasa visceral vacía se pide
+  // confirmación antes de guardar; en cualquier otro caso, igual que hoy.
+  function attemptSave() {
+    if (dataOrigin === "USB" && bia.inbodyVisceralFat.trim() === "") {
+      setConfirmSkipVisceral(true);
+      return;
+    }
+    save();
+  }
+
+  // "Volver y anotarla": abre el paso de Bioimpedancia (donde está el campo)
+  // y lleva el foco a Grasa visceral.
+  function focusVisceralFat() {
+    setStep(3);
+    // El paso se pinta tras cerrar el diálogo: el foco se aplica al repintado.
+    setTimeout(() => {
+      visceralFatRef.current?.focus();
+      visceralFatRef.current?.scrollIntoView({ block: "center", behavior: "smooth" });
+    }, 80);
   }
 
   const canNext = (() => {
@@ -707,6 +743,7 @@ function NuevaEvaluacionInner() {
                   label="Grasa visceral"
                   value={bia.inbodyVisceralFat}
                   onChange={(v) => setBia({ ...bia, inbodyVisceralFat: v })}
+                  inputRef={visceralFatRef}
                   hint={
                     dataOrigin === "USB"
                       ? "No llega por USB: anótela desde la pantalla del InBody al terminar la medición (la pantalla cambia rápido)."
@@ -917,6 +954,27 @@ function NuevaEvaluacionInner() {
         </Card>
       )}
 
+      {/* Confirmación al guardar por USB sin grasa visceral */}
+      <AlertDialog open={confirmSkipVisceral} onOpenChange={setConfirmSkipVisceral}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Falta la grasa visceral</AlertDialogTitle>
+            <AlertDialogDescription>
+              El InBody 230 no la envía por USB. Anótela desde la pantalla o la
+              hoja impresa del equipo antes de guardar.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogAction onClick={focusVisceralFat}>
+              Volver y anotarla
+            </AlertDialogAction>
+            <AlertDialogCancel onClick={() => save()}>
+              Guardar sin grasa visceral
+            </AlertDialogCancel>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
       {/* Controles */}
       <div className="flex items-center justify-between pt-2">
         <Button variant="outline" onClick={prev} disabled={step === 0}>
@@ -927,7 +985,7 @@ function NuevaEvaluacionInner() {
             Siguiente <ArrowRight className="w-4 h-4 ml-2" />
           </Button>
         ) : step === 5 ? (
-          <Button onClick={save}>
+          <Button onClick={attemptSave}>
             <Save className="w-4 h-4 mr-2" /> Guardar evaluación
           </Button>
         ) : null}
@@ -942,12 +1000,14 @@ function NumField({
   onChange,
   placeholder,
   hint,
+  inputRef,
 }: {
   label: string;
   value: string;
   onChange: (v: string) => void;
   placeholder?: string;
   hint?: string;
+  inputRef?: Ref<HTMLInputElement>;
 }) {
   return (
     <div className="space-y-1">
@@ -958,6 +1018,7 @@ function NumField({
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
+        ref={inputRef}
       />
       {hint && <p className="text-[11px] leading-snug text-muted-foreground">{hint}</p>}
     </div>

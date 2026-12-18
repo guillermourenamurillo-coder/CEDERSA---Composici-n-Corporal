@@ -489,8 +489,9 @@ export function InBodyUsbPanel({
               <CheckCircle2 className="w-4 h-4 text-cedersa-blue" />
               <span>
                 Resultado recibido del equipo ({fmtDateTime(result.receivedAt)}).
-                Copie la <strong>grasa visceral</strong> desde la pantalla del
-                InBody en el campo correspondiente.
+                La <strong>grasa visceral no llega por USB</strong>: anótela
+                usted desde la pantalla o la hoja impresa del InBody en el
+                campo Grasa visceral.
               </span>
             </div>
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">

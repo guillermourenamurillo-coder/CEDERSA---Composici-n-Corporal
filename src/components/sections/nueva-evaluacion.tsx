@@ -468,10 +468,23 @@ function NuevaEvaluacionInner() {
           <CardHeader>
             <CardTitle className="text-base">Dispositivo y origen de datos</CardTitle>
             <CardDescription>
-              Especifique el dispositivo BIA y cómo se obtendrán los datos.
+              Especifique primero cómo se obtendrán los datos; el dispositivo se ajusta según ese origen.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
+            <div>
+              <Label>Origen de los datos</Label>
+              <Select value={dataOrigin} onValueChange={setDataOrigin}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="MANUAL">Ingreso manual</SelectItem>
+                  <SelectItem value="CSV">Importar CSV (exportación InBody)</SelectItem>
+                  <SelectItem value="XLSX">Importar Excel (exportación InBody)</SelectItem>
+                  <SelectItem value="API">API oficial InBody</SelectItem>
+                  <SelectItem value="USB">InBody 230 por USB (Chrome/Edge)</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
             <div>
               <Label>Dispositivo</Label>
               {devicesLoading ? (
@@ -547,19 +560,6 @@ function NuevaEvaluacionInner() {
                   </SelectContent>
                 </Select>
               )}
-            </div>
-            <div>
-              <Label>Origen de los datos</Label>
-              <Select value={dataOrigin} onValueChange={setDataOrigin}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="MANUAL">Ingreso manual</SelectItem>
-                  <SelectItem value="CSV">Importar CSV (exportación InBody)</SelectItem>
-                  <SelectItem value="XLSX">Importar Excel (exportación InBody)</SelectItem>
-                  <SelectItem value="API">API oficial InBody</SelectItem>
-                  <SelectItem value="USB">InBody 230 por USB (Chrome/Edge)</SelectItem>
-                </SelectContent>
-              </Select>
             </div>
             {dataOrigin === "USB" && serialSupported && (
               <Alert>

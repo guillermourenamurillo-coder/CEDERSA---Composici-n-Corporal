@@ -76,14 +76,15 @@ function fmtDateTime(iso: string | null): string {
 /**
  * Panel de lectura directa del InBody 230 por USB (Web Serial, Chrome/Edge).
  * Al recibir un resultado llama a onResult para que el asistente llene el
- * estado `bia` y guarde aparte los campos JSON extendidos.
+ * estado `bia`, guarde aparte los campos JSON extendidos y registre la hora
+ * de la medición que corresponde al flujo usado.
  */
 export function InBodyUsbPanel({
   participant,
   onResult,
 }: {
   participant: { heightCm: number; sex: string; birthDate: string };
-  onResult: (r: InBodyUsbResult) => void;
+  onResult: (r: InBodyUsbResult, measuredAt: string) => void;
 }) {
   const serialSupported = typeof navigator !== "undefined" && "serial" in navigator;
   const [busy, setBusy] = useState<null | "fresh" | "last">(null);
@@ -136,7 +137,8 @@ export function InBodyUsbPanel({
       });
       if (mode === "fresh") {
         setResult(r);
-        onResult(r);
+        // La medición se fecha en el momento en que CEDERSA recibió el resultado.
+        onResult(r, r.receivedAt);
         setStatusText("Resultado recibido");
       } else {
         setPendingLast(r);
@@ -195,16 +197,17 @@ export function InBodyUsbPanel({
         `La edad del resultado (${dp.age} años) difiere de la calculada con la fecha de nacimiento de la ficha (${fichaAge} años).`
       );
     }
-    if (dr.deviceDateTime) {
-      const t = new Date(dr.deviceDateTime).getTime();
-      if (!isNaN(t) && Math.abs(Date.now() - t) > 5 * 60 * 1000) {
-        w.push(
-          "El reloj del InBody está desajustado: la fecha/hora del equipo difiere más de 5 minutos de la hora actual."
-        );
-      }
-    }
     return w;
   }, [result, participant]);
+
+  // El reloj del InBody no se usa como fecha de la medición: se registra la
+  // fecha y hora de CEDERSA. Si difiere más de 5 minutos solo se informa con
+  // una nota gris, nunca como advertencia.
+  const clockMismatch = useMemo(() => {
+    if (!result?.dr.deviceDateTime) return false;
+    const t = new Date(result.dr.deviceDateTime).getTime();
+    return !isNaN(t) && Math.abs(Date.now() - t) > 5 * 60 * 1000;
+  }, [result]);
 
   if (!serialSupported) {
     return (
@@ -294,12 +297,18 @@ export function InBodyUsbPanel({
             <History className="w-4 h-4" />
             <AlertTitle>¿Importar el último resultado del equipo?</AlertTitle>
             <AlertDescription className="space-y-2">
-              <div>
-                El equipo conserva un resultado con fecha/hora{" "}
-                <strong>{fmtDateTime(pendingLast.dr.deviceDateTime)}</strong> y
-                peso <strong>{fmt(pendingLast.dp.weightKg, 1, " kg")}</strong>.
-                Verifique que corresponde al participante seleccionado antes de
-                aplicarlo.
+              <div className="space-y-1">
+                <div className="text-base">
+                  Peso: <strong>{fmt(pendingLast.dp.weightKg, 1, " kg")}</strong>
+                </div>
+                <div className="text-xs text-muted-foreground">
+                  Fecha y hora del equipo: {fmtDateTime(pendingLast.dr.deviceDateTime)}{" "}
+                  (según el reloj del InBody, que puede no estar en hora).
+                </div>
+                <div>
+                  Verifique que corresponde al participante seleccionado antes de
+                  aplicarlo.
+                </div>
               </div>
               <div className="flex gap-2">
                 <Button
@@ -307,7 +316,9 @@ export function InBodyUsbPanel({
                   size="sm"
                   onClick={() => {
                     setResult(pendingLast);
-                    onResult(pendingLast);
+                    // Al aplicar el último resultado, la medición se fecha en el
+                    // momento de pulsar Aplicar (no con el reloj del equipo).
+                    onResult(pendingLast, new Date().toISOString());
                     setPendingLast(null);
                     setStatusText("Resultado importado");
                   }}
@@ -390,7 +401,7 @@ export function InBodyUsbPanel({
               </div>
             </div>
 
-            {/* Advertencias */}
+            {/* Advertencias de consistencia (el reloj va en una nota aparte) */}
             {warnings.length > 0 ? (
               <Alert className="border-amber-500/50 bg-amber-500/10 text-amber-900 dark:text-amber-200 [&>svg]:text-amber-600">
                 <AlertTriangle className="w-4 h-4" />
@@ -406,7 +417,16 @@ export function InBodyUsbPanel({
             ) : (
               <div className="flex items-center gap-2 text-xs text-muted-foreground">
                 <CheckCircle2 className="w-4 h-4 text-cedersa-blue" />
-                Estatura, sexo, edad y reloj del equipo coinciden con la ficha.
+                Estatura, sexo y edad coinciden con la ficha.
+              </div>
+            )}
+
+            {/* Nota informativa: el reloj del InBody no se usa como fecha */}
+            {clockMismatch && (
+              <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                <Info className="w-4 h-4" />
+                El reloj del InBody no coincide con el de CEDERSA; se registra la
+                fecha y hora de CEDERSA.
               </div>
             )}
           </div>

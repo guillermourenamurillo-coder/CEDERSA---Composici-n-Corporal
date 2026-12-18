@@ -155,6 +155,10 @@ function NuevaEvaluacionInner() {
     multiFreqData: string | null;
     inbodyRawJson: string | null;
   } | null>(null);
+  // Hora de la medición cuando el resultado llegó por USB: el momento en que
+  // CEDERSA recibió el resultado (o en que se pulsó Aplicar, en la importación
+  // del último resultado). Nunca se usa el reloj del InBody.
+  const [usbMeasuredAt, setUsbMeasuredAt] = useState<string | null>(null);
 
   // Web Serial solo está disponible en Chrome/Edge (y en contexto seguro).
   const serialSupported =
@@ -286,7 +290,9 @@ function NuevaEvaluacionInner() {
   // Al recibir un resultado del InBody 230 por USB: llenar `bia` con los campos
   // del equipo (como texto) y guardar aparte los JSON extendidos. La grasa
   // visceral no llega por USB: el evaluador la copia de la pantalla del InBody.
-  function handleUsbResult(r: InBodyUsbResult) {
+  // También se conserva la hora de la medición que entrega el panel (recepción
+  // del resultado o pulsación de Aplicar).
+  function handleUsbResult(r: InBodyUsbResult, measuredAt: string) {
     const f = r.fields;
     setBia((b) => ({
       ...b,
@@ -305,6 +311,7 @@ function NuevaEvaluacionInner() {
       multiFreqData: r.fields.multiFreqData ?? null,
       inbodyRawJson: r.fields.inbodyRawJson ?? null,
     });
+    setUsbMeasuredAt(measuredAt);
   }
 
   async function save() {
@@ -315,7 +322,13 @@ function NuevaEvaluacionInner() {
     const body: any = {
       participantId,
       deviceId,
-      measuredAt: new Date().toISOString(),
+      // Fecha de la medición: por USB se registra cuándo CEDERSA recibió el
+      // resultado (o cuándo se pulsó Aplicar), nunca la hora de guardar ni el
+      // reloj del InBody (que se conserva sin cambios en inbodyRawJson).
+      measuredAt:
+        dataOrigin === "USB" && usbMeasuredAt
+          ? usbMeasuredAt
+          : new Date().toISOString(),
       ...Object.fromEntries(
         Object.entries(bia).filter(([, v]) => v !== "").map(([k, v]) => [k, Number(v)])
       ),

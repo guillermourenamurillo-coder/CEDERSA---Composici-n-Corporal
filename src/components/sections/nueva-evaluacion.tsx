@@ -35,6 +35,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { toast } from "sonner";
 import {
   ClipboardPlus,
@@ -87,11 +88,22 @@ interface Equation {
   limitations: string | null;
 }
 
+interface ExcludedEquation {
+  id: string;
+  name: string;
+  authors: string;
+  year: number;
+  reason: string; // sexo | edad | variables | frecuencia
+  frequencyKHz?: number | null;
+  detail?: string | null;
+}
+
 interface SelectionResult {
   recommended: Equation | null;
   alternatives: Equation[];
   matchLevel: string;
   reason: string;
+  excluded?: ExcludedEquation[];
 }
 
 const STEPS = [
@@ -261,6 +273,10 @@ function NuevaEvaluacionInner() {
 
   async function fetchSelection() {
     if (!participant || variablesAvailable.length < 3) return;
+    // Tipo de BIA del dispositivo elegido (p. ej. MFBIA) y frecuencia de la
+    // medición en kHz: el campo Frecuencia del paso Bioimpedancia; vacío → null.
+    const chosenDevice = devicesArr.find((d) => d.id === deviceId);
+    const freqKHz = Number(bia.frequencyKHz);
     try {
       const r = await fetch("/api/equations/select", {
         method: "POST",
@@ -270,7 +286,9 @@ function NuevaEvaluacionInner() {
           age,
           isAthlete: participant.isAthlete,
           populationCategory: participant.populationCategory,
-          deviceType: null,
+          deviceType: chosenDevice?.biaType ?? null,
+          frequencyKHz:
+            bia.frequencyKHz.trim() !== "" && Number.isFinite(freqKHz) ? freqKHz : null,
           variablesAvailable,
         }),
       });
@@ -287,7 +305,9 @@ function NuevaEvaluacionInner() {
   useEffect(() => {
     const t = setTimeout(fetchSelection, 300);
     return () => clearTimeout(t);
-  }, [participantId, variablesAvailable.join(",")]);
+    // La selección se repite al cambiar participante, variables, frecuencia
+    // o dispositivo (el biaType participa en la recomendación).
+  }, [participantId, variablesAvailable.join(","), bia.frequencyKHz, deviceId]);
 
   // Calcular el preview en el cliente (paridad con el backend)
   const computed = useMemo(() => {
@@ -808,6 +828,23 @@ function NuevaEvaluacionInner() {
                   )}
                 </div>
               )}
+              {selection?.excluded && selection.excluded.length > 0 && (
+                <Collapsible className="mt-3">
+                  <CollapsibleTrigger className="text-xs text-muted-foreground underline decoration-dotted underline-offset-2 hover:text-foreground">
+                    Ecuaciones descartadas ({selection.excluded.length})
+                  </CollapsibleTrigger>
+                  <CollapsibleContent>
+                    <ul className="mt-2 space-y-1 text-xs text-muted-foreground list-disc pl-4">
+                      {selection.excluded.map((x) => (
+                        <li key={x.id}>
+                          {x.name} — {motivoExclusion(x.reason)}
+                          {x.detail ? ` (${x.detail})` : ""}
+                        </li>
+                      ))}
+                    </ul>
+                  </CollapsibleContent>
+                </Collapsible>
+              )}
             </CardContent>
           </Card>
 
@@ -992,6 +1029,22 @@ function NuevaEvaluacionInner() {
       </div>
     </div>
   );
+}
+
+// Motivo breve para la lista plegable de ecuaciones descartadas.
+function motivoExclusion(reason: string): string {
+  switch (reason) {
+    case "sexo":
+      return "sexo no compatible";
+    case "edad":
+      return "fuera del rango de edad validado";
+    case "variables":
+      return "variables requeridas no disponibles";
+    case "frecuencia":
+      return "frecuencia de validación distinta";
+    default:
+      return reason;
+  }
 }
 
 function NumField({

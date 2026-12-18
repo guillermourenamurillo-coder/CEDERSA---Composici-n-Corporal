@@ -1,9 +1,12 @@
 // Selector de ecuaciones — algoritmo que recomienda la ecuación más adecuada
-// según el perfil del participante y las variables disponibles.
+// según el perfil del participante, las variables disponibles, la frecuencia
+// de la medición y la precisión reportada (SEE, R²) de cada ecuación.
 import type { Equation, Sex } from "@prisma/client";
 import { listActiveEquations } from "./registry";
 
 export type MatchLevel = "ALTA" | "MODERADA" | "BAJA";
+
+export type ExcludeReason = "sexo" | "edad" | "variables" | "frecuencia";
 
 export interface SelectionInput {
   sex: Sex;
@@ -11,7 +14,20 @@ export interface SelectionInput {
   isAthlete?: boolean;
   populationCategory?: string | null;
   deviceType?: string | null;
+  // Frecuencia de la medición en kHz (null = desconocida).
+  frequencyKHz?: number | null;
   variablesAvailable: string[]; // p. ej. ["height","weight","R","Xc","age"]
+}
+
+export interface ExcludedEquation {
+  id: string;
+  name: string;
+  authors: string;
+  year: number;
+  reason: ExcludeReason;
+  // Solo cuando el motivo es "frecuencia".
+  frequencyKHz?: number | null;
+  detail?: string;
 }
 
 export interface SelectionResult {
@@ -19,6 +35,7 @@ export interface SelectionResult {
   alternatives: Equation[];
   matchLevel: MatchLevel;
   reason: string;
+  excluded: ExcludedEquation[];
 }
 
 function sexMatches(eqSex: string, sex: Sex): boolean {
@@ -52,19 +69,48 @@ function variablesSatisfied(required: string, available: string[]): boolean {
   });
 }
 
-function scoreEquation(eq: Equation, input: SelectionInput): number {
+// Frecuencia: R y Xc medidos a otra frecuencia no son válidos para la
+// ecuación. Solo aplica cuando ambas frecuencias son conocidas; se admite
+// una diferencia de hasta 1 kHz (mismo equipamiento, redondeos).
+function frequencyExcluded(eq: Equation, input: SelectionInput): boolean {
+  return (
+    eq.frequencyKHz != null &&
+    input.frequencyKHz != null &&
+    Math.abs(eq.frequencyKHz - input.frequencyKHz) > 1
+  );
+}
+
+function frequencyMatches(eq: Equation, input: SelectionInput): boolean {
+  return (
+    eq.frequencyKHz != null &&
+    input.frequencyKHz != null &&
+    Math.abs(eq.frequencyKHz - input.frequencyKHz) <= 1
+  );
+}
+
+// Exclusiones duras: sexo, edad, variables y frecuencia. Devuelve el motivo
+// por el que la ecuación se descarta, o null si es compatible.
+function hardExclude(eq: Equation, input: SelectionInput): ExcludeReason | null {
+  if (!sexMatches(eq.sex, input.sex)) return "sexo";
+  if (!ageMatches(eq.ageRangeMin, eq.ageRangeMax, input.age)) return "edad";
+  if (!variablesSatisfied(eq.variablesRequired, input.variablesAvailable)) return "variables";
+  if (frequencyExcluded(eq, input)) return "frecuencia";
+  return null;
+}
+
+// Puntuación base de una ecuación ya compatible (las exclusiones se
+// filtraron antes): perfil, variables, dispositivo, frecuencia coincidente,
+// validación y año.
+function baseScore(eq: Equation, input: SelectionInput): number {
   let score = 0;
   // Sexo: coincidencia exacta +20, AMBOS +12
   const s = eq.sex?.toUpperCase();
   if (s === input.sex) score += 20;
   else if (s === "AMBOS") score += 12;
-  else return -1; // incompatible
   // Edad
   if (ageMatches(eq.ageRangeMin, eq.ageRangeMax, input.age)) score += 15;
-  else return -1;
   // Variables requeridas disponibles
   if (variablesSatisfied(eq.variablesRequired, input.variablesAvailable)) score += 25;
-  else return -1;
   // Población / atleta
   const pop = input.populationCategory || "";
   const eqPop = (eq.population || "").toLowerCase();
@@ -75,6 +121,8 @@ function scoreEquation(eq: Equation, input: SelectionInput): number {
   if (input.deviceType && eq.deviceType && eq.deviceType.toLowerCase().includes(input.deviceType.toLowerCase())) {
     score += 4;
   }
+  // Frecuencia de validación coincidente con la de la medición
+  if (frequencyMatches(eq, input)) score += 8;
   // Validación
   if (eq.validationStatus === "VALIDADO") score += 6;
   else if (eq.validationStatus === "PROVISIONAL") score += 2;
@@ -84,10 +132,95 @@ function scoreEquation(eq: Equation, input: SelectionInput): number {
   return score;
 }
 
-export async function selectEquation(input: SelectionInput): Promise<SelectionResult> {
-  const equations = await listActiveEquations();
-  const scored = equations
-    .map((eq) => ({ eq, score: scoreEquation(eq, input) }))
+// Bonos de precisión. El SEE se compara solo entre ecuaciones del mismo
+// outputVariable: la de menor SEE del grupo suma +8 y la de mayor 0, lineal;
+// con una sola ecuación en el grupo no hay bono. R² absoluto: r2 × 4 (hasta
+// +4). Sin SEE o sin R²: 0 en ese rubro, sin penalización.
+function precisionBonus(compatible: Equation[], eq: Equation): number {
+  let bonus = 0;
+  if (eq.see != null && Number.isFinite(eq.see)) {
+    const group = compatible
+      .filter((c) => c.outputVariable === eq.outputVariable)
+      .map((c) => c.see)
+      .filter((v): v is number => v != null && Number.isFinite(v));
+    if (group.length >= 2) {
+      const min = Math.min(...group);
+      const max = Math.max(...group);
+      bonus += max > min ? (8 * (max - eq.see)) / (max - min) : 8;
+    }
+  }
+  if (eq.r2 != null && Number.isFinite(eq.r2)) {
+    bonus += Math.min(4, Math.max(0, eq.r2 * 4));
+  }
+  return bonus;
+}
+
+function excludedEntry(eq: Equation, reason: ExcludeReason, input: SelectionInput): ExcludedEquation {
+  const entry: ExcludedEquation = {
+    id: eq.id,
+    name: eq.name,
+    authors: eq.authors,
+    year: eq.year,
+    reason,
+  };
+  if (reason === "frecuencia") {
+    entry.frequencyKHz = eq.frequencyKHz;
+    entry.detail = `validada a ${eq.frequencyKHz} kHz; la medición es a ${input.frequencyKHz} kHz`;
+  }
+  return entry;
+}
+
+// "50 kHz" / "5, 20 y 50 kHz"
+function freqList(freqs: number[]): string {
+  const parts = freqs.map((f) => `${f} kHz`);
+  if (parts.length === 1) return parts[0];
+  return `${parts.slice(0, -1).join(", ")} y ${parts[parts.length - 1]}`;
+}
+
+const NO_MATCH_REASON =
+  "No se encontró una ecuación validada que cumpla con el perfil y las variables disponibles. " +
+  "Registre más variables (altura, peso, resistencia, reactancia, edad) o utilice resultados del dispositivo.";
+
+// Clasificación pura: puntúa y ordena las ecuaciones en memoria, sin tocar
+// la base de datos (permite probar el algoritmo con datos en memoria).
+export function rankEquations(equations: Equation[], input: SelectionInput): SelectionResult {
+  const excluded: ExcludedEquation[] = [];
+  const compatible: Equation[] = [];
+
+  for (const eq of equations) {
+    const reason = hardExclude(eq, input);
+    if (reason) {
+      excluded.push(excludedEntry(eq, reason, input));
+      continue;
+    }
+    compatible.push(eq);
+  }
+
+  if (compatible.length === 0) {
+    // Si todas las compatibles por perfil cayeron solo por frecuencia, el
+    // motivo debe decirlo explícitamente.
+    const byFrequency = excluded.filter((x) => x.reason === "frecuencia");
+    if (input.frequencyKHz != null && byFrequency.length > 0) {
+      const freqs = [...new Set(byFrequency.map((x) => x.frequencyKHz ?? 0))].sort((a, b) => a - b);
+      return {
+        recommended: null,
+        alternatives: [],
+        matchLevel: "BAJA",
+        reason: `Hay ecuaciones para este perfil, pero validadas a ${freqList(freqs)}; la medición es a ${input.frequencyKHz} kHz.`,
+        excluded,
+      };
+    }
+    return {
+      recommended: null,
+      alternatives: [],
+      matchLevel: "BAJA",
+      reason: NO_MATCH_REASON,
+      excluded,
+    };
+  }
+
+  const scored = compatible
+    .map((eq) => ({ eq, score: baseScore(eq, input) + precisionBonus(compatible, eq) }))
     .filter((x) => x.score > 0)
     .sort((a, b) => b.score - a.score);
 
@@ -96,15 +229,16 @@ export async function selectEquation(input: SelectionInput): Promise<SelectionRe
       recommended: null,
       alternatives: [],
       matchLevel: "BAJA",
-      reason:
-        "No se encontró una ecuación validada que cumpla con el perfil y las variables disponibles. " +
-        "Registre más variables (altura, peso, resistencia, reactancia, edad) o utilice resultados del dispositivo.",
+      reason: NO_MATCH_REASON,
+      excluded,
     };
   }
 
   const top = scored[0];
   const recommended = top.eq;
   const alternatives = scored.slice(1, 6).map((x) => x.eq);
+  // Umbrales: una ecuación que cumple sexo (12-20) + edad (15) + variables
+  // (25) + frecuencia (8) queda como mínimo en 60, siempre ALTA.
   let matchLevel: MatchLevel = "BAJA";
   if (top.score >= 50) matchLevel = "ALTA";
   else if (top.score >= 30) matchLevel = "MODERADA";
@@ -120,7 +254,26 @@ export async function selectEquation(input: SelectionInput): Promise<SelectionRe
   if (variablesSatisfied(recommended.variablesRequired, input.variablesAvailable)) {
     reasons.push("todas las variables requeridas están disponibles");
   }
-  const reason = `Coincidencia ${matchLevel.toLowerCase()}: ${reasons.join("; ")}.`;
+  if (frequencyMatches(recommended, input)) {
+    reasons.push(`frecuencia coincidente (${recommended.frequencyKHz} kHz)`);
+  }
+  if (recommended.see != null && Number.isFinite(recommended.see)) {
+    reasons.push(`SEE ± ${recommended.see} kg`);
+  }
+  if (recommended.r2 != null && Number.isFinite(recommended.r2)) {
+    reasons.push(`R² ${recommended.r2.toFixed(2)}`);
+  }
+  let reason = `Coincidencia ${matchLevel.toLowerCase()}: ${reasons.join("; ")}.`;
+  // Frecuencia de medición desconocida: advertir con la frecuencia con que
+  // se validó la ecuación.
+  if (input.frequencyKHz == null && recommended.frequencyKHz != null) {
+    reason += ` Verifique que R y Xc se midieron a ${recommended.frequencyKHz} kHz, la frecuencia con que se validó la ecuación.`;
+  }
 
-  return { recommended, alternatives, matchLevel, reason };
+  return { recommended, alternatives, matchLevel, reason, excluded };
+}
+
+export async function selectEquation(input: SelectionInput): Promise<SelectionResult> {
+  const equations = await listActiveEquations();
+  return rankEquations(equations, input);
 }

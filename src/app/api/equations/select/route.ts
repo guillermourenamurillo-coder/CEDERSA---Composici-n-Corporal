@@ -11,12 +11,17 @@ export async function POST(req: NextRequest) {
   if (!body.sex || body.age === undefined) {
     return Response.json({ error: "sex y age son requeridos" }, { status: 400 });
   }
+  // Frecuencia de la medición en kHz (null o vacía = desconocida).
+  const freqRaw = body.frequencyKHz;
+  const frequencyKHz =
+    freqRaw === null || freqRaw === undefined || freqRaw === "" ? null : Number(freqRaw);
   const result = await selectEquation({
     sex: body.sex,
     age: Number(body.age),
     isAthlete: !!body.isAthlete,
     populationCategory: body.populationCategory || null,
     deviceType: body.deviceType || null,
+    frequencyKHz: frequencyKHz != null && Number.isFinite(frequencyKHz) ? frequencyKHz : null,
     variablesAvailable: body.variablesAvailable || [],
   });
   return Response.json(result);

@@ -8,6 +8,7 @@ import {
   logAction,
   canViewParticipant,
 } from "@/lib/permissions";
+import { recordConsent, applyAccountResearchConsentOnLink } from "@/lib/consent-server";
 
 // GET /api/participants/[id] — ficha completa del participante.
 // ADMIN, EVALUADOR e INVESTIGADOR: acceso a cualquier ficha.
@@ -41,6 +42,11 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
   const body = await req.json();
   const existing = await db.participant.findUnique({ where: { id } });
   if (!existing) return notFoundResponse();
+
+  // Referencia opcional del formulario firmado en papel (solo se usa si en
+  // este guardado cambia la casilla de consentimiento de investigación).
+  const consentFormRef =
+    typeof body.consentFormRef === "string" ? body.consentFormRef.trim() : "";
 
   // Email: validar unicidad si cambia
   const newEmail =
@@ -113,6 +119,40 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
       linkedUserId,
     },
   });
+
+  // Consentimiento de investigación (Ley 8968): al marcar o desmarcar la
+  // casilla se crea un ConsentRecord PAPEL (historial append-only; nunca se
+  // edita el registro anterior). Las fichas que no cambian la casilla
+  // conservan su estado actual sin registros inventados.
+  const consentChanged =
+    body.consentDataUse !== undefined &&
+    body.consentDataUse !== existing.consentDataUse;
+  if (consentChanged) {
+    await recordConsent({
+      kind: "INVESTIGACION",
+      granted: !!body.consentDataUse,
+      method: "PAPEL",
+      participantId: id,
+      recordedById: user.id,
+      notes: consentFormRef ? `Referencia del formulario: ${consentFormRef}` : null,
+    });
+    await logAction(
+      user.id,
+      "CONSENT",
+      `Consentimiento INVESTIGACION ${
+        body.consentDataUse ? "otorgado" : "retirado"
+      } en la ficha ${updated.internalId} (papel)`
+    );
+  }
+
+  // Al vincular (o re-vincular) una cuenta con la ficha: si la cuenta tiene
+  // otorgado el consentimiento de investigación vigente, se aplica a la
+  // ficha y se registra. Solo consentimientos positivos (nunca sobrescribe
+  // un consentimiento de papel vigente).
+  const linkChanged = linkedUserId !== existing.linkedUserId;
+  if (linkChanged && linkedUserId) {
+    await applyAccountResearchConsentOnLink(linkedUserId, id);
+  }
 
   // Sin auto-vinculación por correo (privacidad): el email del participante es
   // solo un dato de contacto; el vínculo se guarda únicamente desde el selector.

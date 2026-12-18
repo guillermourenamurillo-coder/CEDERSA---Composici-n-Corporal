@@ -6,16 +6,30 @@ import {
   unauthorizedResponse,
   logAction,
 } from "@/lib/permissions";
+import { recordConsent, applyAccountResearchConsentOnLink } from "@/lib/consent-server";
 
 // GET /api/participants — lista de participantes.
 // ADMIN, EVALUADOR e INVESTIGADOR ven todos. USUARIO no tiene acceso (usa /api/me/participant).
+// Incluye el último registro de INVESTIGACIÓN de cada ficha (estado vigente
+// con fecha, método y quién lo registró) para mostrarlo en la ficha.
 export async function GET() {
   const user = await getAppSession();
   if (!user) return unauthorizedResponse();
   if (user.role === "USUARIO") return forbiddenResponse();
   const participants = await db.participant.findMany({
     orderBy: { createdAt: "desc" },
-    include: { _count: { select: { measurements: true } } },
+    include: {
+      _count: { select: { measurements: true } },
+      consentRecords: {
+        where: { kind: "INVESTIGACION" },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        take: 1,
+        include: {
+          recordedBy: { select: { name: true } },
+          user: { select: { name: true } },
+        },
+      },
+    },
   });
   return Response.json(participants);
 }
@@ -45,6 +59,10 @@ export async function POST(req: NextRequest) {
     }
   }
   const internalId = body.internalId || `P-${Date.now().toString(36).toUpperCase()}`;
+  // Referencia opcional del formulario firmado en papel (solo se usa al
+  // registrar el consentimiento de investigación).
+  const consentFormRef =
+    typeof body.consentFormRef === "string" ? body.consentFormRef.trim() : "";
   // linkedUserId: vínculo explícito elegido por el personal en el formulario.
   // Sin auto-vinculación por correo (privacidad): el email es solo dato de contacto.
   let linkedUserId: string | null = null;
@@ -91,10 +109,31 @@ export async function POST(req: NextRequest) {
       linkedUserId,
     },
   });
+
+  // Consentimiento de investigación (Ley 8968): si la ficha nace con la
+  // casilla marcada, el personal registra el formulario en papel → se crea
+  // el ConsentRecord PAPEL correspondiente. Si nace desmarcada y se vincula
+  // una cuenta con consentimiento de investigación vigente otorgado, se
+  // aplica a la ficha y se registra (electrónico). No se inventan
+  // registros históricos para fichas sin cambios.
+  if (body.consentDataUse) {
+    await recordConsent({
+      kind: "INVESTIGACION",
+      granted: true,
+      method: "PAPEL",
+      participantId: created.id,
+      recordedById: user.id,
+      notes: consentFormRef ? `Referencia del formulario: ${consentFormRef}` : null,
+    });
+  } else if (linkedUserId) {
+    await applyAccountResearchConsentOnLink(linkedUserId, created.id);
+  }
+
   await logAction(
     user.id,
     "CREATE",
     `Participante creado: ${created.internalId} - ${created.fullName}`
   );
-  return Response.json(created, { status: 201 });
+  const reloaded = await db.participant.findUnique({ where: { id: created.id } });
+  return Response.json(reloaded || created, { status: 201 });
 }

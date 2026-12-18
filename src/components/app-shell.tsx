@@ -45,6 +45,7 @@ import { DispositivosSection } from "@/components/sections/dispositivos";
 import { InvestigacionSection } from "@/components/sections/investigacion";
 import { ReportesSection } from "@/components/sections/reportes";
 import { AjustesSection } from "@/components/sections/ajustes";
+import { ConsentGate } from "@/components/consent-gate";
 
 interface NavItem {
   id: Section;
@@ -133,6 +134,9 @@ export function AppShell() {
 
   return (
     <div className="min-h-screen flex flex-col bg-background">
+      {/* Consentimiento de servicio vigente obligatorio para USUARIO (Ley 8968):
+          bloquea la aplicación hasta aceptarlo si no consta en el historial. */}
+      {role === "USUARIO" && <ConsentGate />}
       {/* Franja institucional CEDERSA con los 3 colores del logo */}
       <div className="cedersa-stripe h-1 w-full" aria-hidden />
       <header className="sticky top-0 z-30 h-16 border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60 flex items-center gap-3 px-4 sm:px-6">

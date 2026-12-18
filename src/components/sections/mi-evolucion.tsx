@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useMemo } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Card,
   CardContent,
@@ -36,13 +36,25 @@ import {
   Tooltip,
   Legend,
 } from "recharts";
-import { TrendingUp, FileDown, Loader2, Info } from "lucide-react";
+import { TrendingUp, FileDown, Loader2, Info, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
 import { fmt, fmtDate, QualityBadge } from "./_shared";
 import {
   effectiveComposition,
   type CompositionSource,
 } from "@/lib/composition";
+import { ConsentTextDialog } from "@/components/consent-text-dialog";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
 
 interface Measurement {
   id: string;
@@ -86,6 +98,143 @@ const RANGES = [
   { id: "30d", label: "30 días", days: 30 },
   { id: "7d", label: "7 días", days: 7 },
 ];
+
+interface MyConsentState {
+  textVersion: string;
+  needsServiceConsent: boolean;
+  service: { granted: boolean; textVersion: string; method: string; createdAt: string } | null;
+  research: { granted: boolean; textVersion: string; method: string; createdAt: string } | null;
+  participantId: string | null;
+}
+
+// Tarjeta de consentimiento de la cuenta (Ley 8968): muestra el estado del
+// consentimiento de investigación y permite otorgarlo o retirarlo (crea un
+// ConsentRecord nuevo; nunca se borra historial). El de servicio se muestra
+// solo informativo.
+function MyConsentCard() {
+  const queryClient = useQueryClient();
+  const [busy, setBusy] = useState(false);
+
+  const { data, isLoading } = useQuery<MyConsentState>({
+    queryKey: ["me-consent"],
+    queryFn: async () => {
+      const r = await fetch("/api/me/consent");
+      if (!r.ok) throw new Error("Error al cargar su consentimiento");
+      return r.json();
+    },
+  });
+
+  async function setResearch(granted: boolean) {
+    setBusy(true);
+    try {
+      const r = await fetch("/api/me/consent", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ researchConsent: granted }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || "No se pudo actualizar el consentimiento.");
+      queryClient.setQueryData(["me-consent"], d);
+      toast.success(
+        granted
+          ? "Consentimiento de investigación otorgado"
+          : "Consentimiento de investigación retirado"
+      );
+    } catch (e: any) {
+      toast.error(e.message || "No se pudo actualizar el consentimiento.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const research = data?.research ?? null;
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-base flex items-center gap-2">
+          <ShieldCheck className="w-4 h-4 text-primary" />
+          Consentimiento de investigación
+        </CardTitle>
+        <CardDescription>
+          Sus datos se exportan de forma anónima para investigación solo si lo
+          autoriza aquí. Otorgarlo o retirarlo es voluntario y no afecta el
+          servicio.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {isLoading ? (
+          <p className="text-sm text-muted-foreground flex items-center gap-2">
+            <Loader2 className="w-4 h-4 animate-spin" /> Cargando...
+          </p>
+        ) : (
+          <>
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge
+                variant={research?.granted ? "default" : "secondary"}
+                className="text-xs"
+              >
+                {research
+                  ? research.granted
+                    ? "Otorgado"
+                    : "Retirado"
+                  : "Sin registro"}
+              </Badge>
+              {research && (
+                <span className="text-xs text-muted-foreground">
+                  Registrado el {fmtDate(research.createdAt)} · texto v{research.textVersion}
+                </span>
+              )}
+              <ConsentTextDialog kind="INVESTIGACION" />
+            </div>
+
+            {research?.granted ? (
+              <AlertDialog>
+                <AlertDialogTrigger asChild>
+                  <Button variant="outline" disabled={busy}>
+                    Retirar consentimiento de investigación
+                  </Button>
+                </AlertDialogTrigger>
+                <AlertDialogContent>
+                  <AlertDialogHeader>
+                    <AlertDialogTitle>¿Retirar el consentimiento?</AlertDialogTitle>
+                    <AlertDialogDescription>
+                      Sus datos dejarán de incluirse en las exportaciones
+                      anónimas para investigación. Puede volver a otorgarlo
+                      cuando lo desee. El historial de cambios se conserva.
+                    </AlertDialogDescription>
+                  </AlertDialogHeader>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel>Cancelar</AlertDialogCancel>
+                    <AlertDialogAction
+                      onClick={() => setResearch(false)}
+                      disabled={busy}
+                    >
+                      Sí, retirar
+                    </AlertDialogAction>
+                  </AlertDialogFooter>
+                </AlertDialogContent>
+              </AlertDialog>
+            ) : (
+              <Button onClick={() => setResearch(true)} disabled={busy}>
+                Otorgar consentimiento de investigación
+              </Button>
+            )}
+
+            {data?.service && (
+              <p className="text-xs text-muted-foreground border-t pt-3">
+                Consentimiento de uso del servicio: {" "}
+                {data.service.granted ? "otorgado" : "retirado"} el{" "}
+                {fmtDate(data.service.createdAt)} · texto v{data.service.textVersion}{" "}
+                <ConsentTextDialog kind="SERVICIO" withIcon={false} />
+              </p>
+            )}
+          </>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
 
 export function MiEvolucionSection() {
   const [range, setRange] = useState("all");
@@ -195,6 +344,7 @@ export function MiEvolucionSection() {
             </div>
           </CardContent>
         </Card>
+        <MyConsentCard />
       </div>
     );
   }
@@ -263,6 +413,9 @@ export function MiEvolucionSection() {
               value={last ? fmtDate(last.measuredAt) : "—"}
             />
           </div>
+
+          {/* Consentimiento de investigación (Ley 8968) */}
+          <MyConsentCard />
 
           {/* Tabla comparativa */}
           {first && last && measurements.length > 0 && (

@@ -40,6 +40,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "sonner";
 import { Plus, Search, Users, TrendingUp, Pencil } from "lucide-react";
+import { useSession } from "next-auth/react";
 import { useAppStore } from "@/stores/app-store";
 import { fmtDate } from "./_shared";
 
@@ -58,6 +59,20 @@ interface Participant {
   linkedUserId: string | null;
   createdAt: string;
   _count?: { measurements: number };
+  // Último registro de consentimiento de investigación (estado vigente).
+  consentRecords?: ConsentRecordLite[];
+}
+
+interface ConsentRecordLite {
+  id: string;
+  kind: string;
+  granted: boolean;
+  textVersion: string;
+  method: string;
+  notes: string | null;
+  createdAt: string;
+  recordedBy?: { name: string } | null;
+  user?: { name: string } | null;
 }
 
 interface LinkableUser {
@@ -74,8 +89,15 @@ function age(birthDate: string) {
   return new Date().getFullYear() - b.getFullYear();
 }
 
+// Quién registró el consentimiento vigente: personal (PAPEL) o la propia
+// cuenta vinculada (ELECTRONICO).
+function consentRegistrar(r: ConsentRecordLite): string {
+  return r.recordedBy?.name || r.user?.name || "—";
+}
+
 export function ParticipantesSection() {
   const queryClient = useQueryClient();
+  const { data: session } = useSession();
   const [search, setSearch] = useState("");
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<Participant | null>(null);
@@ -83,6 +105,12 @@ export function ParticipantesSection() {
   const [linkedSel, setLinkedSel] = useState<string>(NO_LINK);
   const [formSeq, setFormSeq] = useState(0);
   const { startEvaluationFor, viewEvolutionFor } = useAppStore();
+
+  // Estado vigente del consentimiento de investigación de la ficha editada
+  // (el primer elemento de consentRecords, ya viene ordenado por fecha desc).
+  const vigenteConsent = editing?.consentRecords?.[0] ?? null;
+  // Personal que registrará el formulario en papel si cambia la casilla.
+  const whoRegisters = (session?.user as any)?.name || "el personal que guarda";
 
   const { data, isLoading } = useQuery<Participant[]>({
     queryKey: ["participants"],
@@ -309,6 +337,42 @@ export function ParticipantesSection() {
                   <Label htmlFor="consentDataUse" className="text-sm font-normal cursor-pointer">
                     Consentimiento para uso anónimo de datos en investigación
                   </Label>
+                </div>
+                <div className="col-span-2 space-y-1.5">
+                  <Label htmlFor="consentFormRef">Referencia del formulario firmado</Label>
+                  <Input
+                    id="consentFormRef"
+                    name="consentFormRef"
+                    placeholder="N.º de formulario o folio (opcional)"
+                  />
+                  <p className="text-[11px] text-muted-foreground">
+                    Se registra solo si en este guardado cambia la casilla de
+                    consentimiento (método PAPEL, a cargo de{" "}
+                    {whoRegisters}).
+                  </p>
+                </div>
+                {/* Estado vigente del consentimiento de investigación (Ley 8968) */}
+                <div className="col-span-2">
+                  {vigenteConsent ? (
+                    <div className="text-xs text-muted-foreground bg-muted border border-border rounded-md px-3 py-2 leading-relaxed">
+                      Consentimiento de investigación: {""}
+                      <span className="font-medium text-foreground">
+                        {vigenteConsent.granted ? "otorgado" : "retirado"}
+                      </span>{" "}
+                      el {fmtDate(vigenteConsent.createdAt)} · método{" "}
+                      {vigenteConsent.method === "PAPEL" ? "papel" : "electrónico"} · registrado
+                      por {consentRegistrar(vigenteConsent)}
+                      {vigenteConsent.notes
+                        ? ` · ${vigenteConsent.notes}`
+                        : ""}
+                    </div>
+                  ) : editing ? (
+                    <div className="text-xs text-muted-foreground bg-muted border border-border rounded-md px-3 py-2">
+                      Consentimiento de investigación: sin registros previos. La
+                      casilla marca el estado inicial y, si está marcada, se
+                      registra el formulario en papel.
+                    </div>
+                  ) : null}
                 </div>
                 <div className="col-span-2 space-y-1.5 border-t pt-3">
                   <Label htmlFor="linkedUserId">Cuenta vinculada (rol USUARIO)</Label>

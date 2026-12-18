@@ -15,6 +15,8 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { PasswordInput } from "@/components/ui/password-input";
+import { Checkbox } from "@/components/ui/checkbox";
+import { ConsentTextDialog } from "@/components/consent-text-dialog";
 import {
   Loader2,
   ShieldCheck,
@@ -36,6 +38,9 @@ export function LoginScreen() {
   // Campos solo registro
   const [name, setName] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
+  // Consentimiento informado (Ley 8968): casillas SIN marcar por defecto.
+  const [serviceConsent, setServiceConsent] = useState(false);
+  const [researchConsent, setResearchConsent] = useState(false);
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -80,13 +85,18 @@ export function LoginScreen() {
       setError("Las contraseñas no coinciden.");
       return;
     }
+    // El consentimiento de servicio es obligatorio (el servidor también valida).
+    if (!serviceConsent) {
+      setError("Debe aceptar el consentimiento de uso del servicio (obligatorio) para crear la cuenta.");
+      return;
+    }
 
     setLoading(true);
     try {
       const r = await fetch("/api/auth/register", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, email, password }),
+        body: JSON.stringify({ name, email, password, serviceConsent, researchConsent }),
       });
       const data = await r.json().catch(() => ({}));
       if (!r.ok) {
@@ -100,6 +110,8 @@ export function LoginScreen() {
       setName("");
       setConfirmPassword("");
       setPassword("");
+      setServiceConsent(false);
+      setResearchConsent(false);
       setMode("login");
     } catch {
       setError("Error de conexión. Intente nuevamente.");
@@ -279,11 +291,48 @@ export function LoginScreen() {
                     {error}
                   </p>
                 )}
-                <p className="text-[11px] text-muted-foreground leading-relaxed">
-                  Al registrarse acepta que los datos de evaluación quedan
-                  almacenados con fines académicos, clínicos, deportivos e
-                  investigativos, conforme al consentimiento informado del centro.
-                </p>
+                {/* Consentimiento informado (Ley 8968): dos casillas sin marcar.
+                    La de servicio es obligatoria; el registro queda bloqueado
+                    sin ella (validado también en el servidor). */}
+                <div className="space-y-3 border-t pt-3">
+                  <div className="space-y-1.5">
+                    <div className="flex items-start gap-2">
+                      <Checkbox
+                        id="serviceConsent"
+                        checked={serviceConsent}
+                        onCheckedChange={(v) => setServiceConsent(v === true)}
+                        aria-required
+                      />
+                      <Label
+                        htmlFor="serviceConsent"
+                        className="text-sm font-normal cursor-pointer leading-snug"
+                      >
+                        Acepto el consentimiento de uso del servicio (obligatorio)
+                      </Label>
+                    </div>
+                    <div className="pl-6">
+                      <ConsentTextDialog kind="SERVICIO" />
+                    </div>
+                  </div>
+                  <div className="space-y-1.5">
+                    <div className="flex items-start gap-2">
+                      <Checkbox
+                        id="researchConsent"
+                        checked={researchConsent}
+                        onCheckedChange={(v) => setResearchConsent(v === true)}
+                      />
+                      <Label
+                        htmlFor="researchConsent"
+                        className="text-sm font-normal cursor-pointer leading-snug"
+                      >
+                        Acepto que mis datos se usen de forma anónima en investigación (opcional)
+                      </Label>
+                    </div>
+                    <div className="pl-6">
+                      <ConsentTextDialog kind="INVESTIGACION" />
+                    </div>
+                  </div>
+                </div>
               </CardContent>
               <CardFooter className="flex flex-col gap-3 mt-2">
                 <Button type="submit" className="w-full" disabled={loading}>

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Card,
@@ -60,6 +60,15 @@ interface Participant {
   _count?: { measurements: number };
 }
 
+interface LinkableUser {
+  id: string;
+  name: string;
+  email: string;
+}
+
+// Valor interno del selector para "Sin vincular" (Radix no permite "" en SelectItem).
+const NO_LINK = "__none__";
+
 function age(birthDate: string) {
   const b = new Date(birthDate);
   return new Date().getFullYear() - b.getFullYear();
@@ -70,6 +79,9 @@ export function ParticipantesSection() {
   const [search, setSearch] = useState("");
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<Participant | null>(null);
+  const [emailValue, setEmailValue] = useState("");
+  const [linkedSel, setLinkedSel] = useState<string>(NO_LINK);
+  const [formSeq, setFormSeq] = useState(0);
   const { startEvaluationFor, viewEvolutionFor } = useAppStore();
 
   const { data, isLoading } = useQuery<Participant[]>({
@@ -80,6 +92,38 @@ export function ParticipantesSection() {
       return r.json();
     },
   });
+
+  // Cuentas USUARIO activas disponibles para vincular (excluye las vinculadas
+  // a otro participante; al editar incluye la cuenta ya vinculada a esta ficha).
+  const { data: linkableUsers } = useQuery<LinkableUser[]>({
+    queryKey: ["users-linkable", editing?.id || "new"],
+    queryFn: async () => {
+      const qs = editing ? `?participantId=${editing.id}` : "";
+      const r = await fetch(`/api/users/linkable${qs}`);
+      if (!r.ok) return []; // best-effort: el selector queda solo con "Sin vincular"
+      return r.json();
+    },
+  });
+
+  // Al abrir el diálogo: sincronizar el correo y el selector con la ficha
+  // editada (o limpiarlos para una ficha nueva) y remontar el formulario para
+  // que los defaultValue no queden obsoletos entre aperturas.
+  useEffect(() => {
+    if (open) {
+      setEmailValue(editing?.email || "");
+      setLinkedSel(editing?.linkedUserId || NO_LINK);
+      setFormSeq((n) => n + 1);
+    }
+  }, [open, editing]);
+
+  // Sugerencia: si el correo coincide con una cuenta USUARIO activa sin
+  // vincular (y no es el vínculo actual de esta ficha), avisar al personal.
+  const emailNorm = emailValue.trim().toLowerCase();
+  const suggestion = emailNorm
+    ? (linkableUsers || []).find(
+        (u) => u.email.toLowerCase() === emailNorm && u.id !== editing?.linkedUserId
+      ) || null
+    : null;
 
   const filtered = (data || []).filter((p) => {
     const q = search.toLowerCase();
@@ -97,6 +141,20 @@ export function ParticipantesSection() {
     body.heightCm = Number(body.heightCm);
     body.isAthlete = body.isAthlete === "on";
     body.consentDataUse = body.consentDataUse === "on";
+    // Cuenta vinculada: el vínculo solo se guarda al enviar el formulario.
+    let linkedUserId: string | null = null;
+    if (linkedSel !== NO_LINK) {
+      linkedUserId = linkedSel;
+    } else if (
+      editing?.linkedUserId &&
+      !(linkableUsers || []).some((u) => u.id === editing.linkedUserId)
+    ) {
+      // La cuenta actual no aparece en la lista (p. ej., desactivada o error de
+      // carga del selector): conservar el vínculo para no desvincular por
+      // accidente. El personal puede desvincular cuando la cuenta es visible.
+      linkedUserId = editing.linkedUserId;
+    }
+    body.linkedUserId = linkedUserId;
     try {
       const url = editing ? `/api/participants/${editing.id}` : "/api/participants";
       const method = editing ? "PUT" : "POST";
@@ -143,7 +201,7 @@ export function ParticipantesSection() {
                 Registre los datos demográficos y antropométricos básicos.
               </DialogDescription>
             </DialogHeader>
-            <form onSubmit={handleSubmit} className="space-y-4">
+            <form onSubmit={handleSubmit} key={formSeq} className="space-y-4">
               <div className="grid grid-cols-2 gap-3">
                 <div className="col-span-2 space-y-1.5">
                   <Label htmlFor="fullName">Nombre completo *</Label>
@@ -164,11 +222,32 @@ export function ParticipantesSection() {
                     name="email"
                     type="email"
                     placeholder="correo@ejemplo.com"
-                    defaultValue={editing?.email || ""}
+                    value={emailValue}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setEmailValue(v);
+                      // Si el correo coincide con una cuenta USUARIO sin vincular,
+                      // preseleccionarla en el selector (el vínculo solo se
+                      // guarda al enviar el formulario).
+                      const norm = v.trim().toLowerCase();
+                      if (!norm) return;
+                      const match = (linkableUsers || []).find(
+                        (u) => u.email.toLowerCase() === norm
+                      );
+                      if (match) setLinkedSel(match.id);
+                    }}
                   />
                   <p className="text-[11px] text-muted-foreground">
-                    Si coincide con una cuenta USUARIO, se vinculará automáticamente.
+                    Dato de contacto. Si coincide con una cuenta existente, se
+                    sugerirá en el selector de cuenta vinculada.
                   </p>
+                  {suggestion && (
+                    <p className="text-[11px] text-amber-600 dark:text-amber-400 leading-snug">
+                      Hay una cuenta con este correo: {suggestion.name}{" "}
+                      ({suggestion.email}). Vincúlela solo después de verificar la
+                      identidad de la persona.
+                    </p>
+                  )}
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="sex">Sexo *</Label>
@@ -233,15 +312,23 @@ export function ParticipantesSection() {
                 </div>
                 <div className="col-span-2 space-y-1.5 border-t pt-3">
                   <Label htmlFor="linkedUserId">Cuenta vinculada (rol USUARIO)</Label>
-                  <Input
-                    id="linkedUserId"
-                    name="linkedUserId"
-                    placeholder="ID de cuenta USUARIO o dejar vacío"
-                    defaultValue={editing?.linkedUserId || ""}
-                  />
+                  <Select value={linkedSel} onValueChange={setLinkedSel}>
+                    <SelectTrigger id="linkedUserId">
+                      <SelectValue placeholder="Sin vincular" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={NO_LINK}>Sin vincular</SelectItem>
+                      {(linkableUsers || []).map((u) => (
+                        <SelectItem key={u.id} value={u.id}>
+                          {u.name} ({u.email})
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                   <p className="text-[11px] text-muted-foreground">
-                    Para vincular manualmente: pegue el ID de una cuenta con rol USUARIO.
-                    Para desvincular: borre el campo. La auto-vinculación por correo tiene prioridad.
+                    Solo cuentas activas con rol USUARIO no vinculadas a otra
+                    ficha. El vínculo se guarda al guardar el formulario, tras
+                    verificar la identidad de la persona.
                   </p>
                 </div>
               </div>

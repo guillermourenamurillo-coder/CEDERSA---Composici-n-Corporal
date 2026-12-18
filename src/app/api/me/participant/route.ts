@@ -8,6 +8,8 @@ import {
 // GET /api/me/participant — devuelve el Participant vinculado al USUARIO autenticado.
 // Solo aplica a rol USUARIO. Si no hay vínculo, responde 404 con mensaje guía.
 // ADMIN, EVALUADOR, INVESTIGADOR no usan este endpoint (tienen acceso completo vía /api/participants).
+// PRIVACIDAD: la búsqueda es EXCLUSIVAMENTE por linkedUserId. El correo del
+// participante no otorga acceso: la coincidencia por email no es prueba de identidad.
 export async function GET() {
   const user = await getAppSession();
   if (!user) return unauthorizedResponse();
@@ -17,16 +19,9 @@ export async function GET() {
       { status: 403 }
     );
   }
-  // Buscar participante vinculado por linkedUserId o por email coincidente.
+  // Buscar participante vinculado únicamente por linkedUserId.
   const participant = await db.participant.findFirst({
-    where: {
-      OR: [
-        { linkedUserId: user.id },
-        {
-          email: { equals: user.email, mode: "insensitive" },
-        },
-      ],
-    },
+    where: { linkedUserId: user.id },
     include: {
       measurements: {
         orderBy: { measuredAt: "asc" },
@@ -37,7 +32,7 @@ export async function GET() {
   });
   if (!participant) {
     return notFoundResponse(
-      "Aún no tiene evaluaciones vinculadas. Solicite al personal del centro que registre su correo en su ficha."
+      "Aún no tiene evaluaciones vinculadas. Solicite al personal del centro que vincule su cuenta a su ficha."
     );
   }
   return Response.json(participant);

@@ -5,7 +5,6 @@ import {
   forbiddenResponse,
   unauthorizedResponse,
   logAction,
-  autoLinkParticipantByEmail,
 } from "@/lib/permissions";
 
 // GET /api/participants — lista de participantes.
@@ -46,6 +45,34 @@ export async function POST(req: NextRequest) {
     }
   }
   const internalId = body.internalId || `P-${Date.now().toString(36).toUpperCase()}`;
+  // linkedUserId: vínculo explícito elegido por el personal en el formulario.
+  // Sin auto-vinculación por correo (privacidad): el email es solo dato de contacto.
+  let linkedUserId: string | null = null;
+  if (body.linkedUserId !== undefined && body.linkedUserId !== "" && body.linkedUserId !== null) {
+    // Validar que la cuenta existe y es USUARIO
+    const linkedUser = await db.user.findUnique({
+      where: { id: body.linkedUserId },
+      select: { id: true, role: true },
+    });
+    if (!linkedUser || linkedUser.role !== "USUARIO") {
+      return Response.json(
+        { error: "La cuenta vinculada debe existir y tener rol USUARIO." },
+        { status: 400 }
+      );
+    }
+    // Validar que no esté ya vinculada a otro participante
+    const otherLinked = await db.participant.findFirst({
+      where: { linkedUserId: body.linkedUserId },
+      select: { id: true },
+    });
+    if (otherLinked) {
+      return Response.json(
+        { error: "Esa cuenta ya está vinculada a otro participante." },
+        { status: 409 }
+      );
+    }
+    linkedUserId = body.linkedUserId;
+  }
   const created = await db.participant.create({
     data: {
       internalId,
@@ -61,19 +88,13 @@ export async function POST(req: NextRequest) {
       sport: body.sport || null,
       observations: body.observations || null,
       consentDataUse: !!body.consentDataUse,
-      linkedUserId: body.linkedUserId || null,
+      linkedUserId,
     },
   });
-  // Vincular automáticamente si hay email y coincide con una cuenta USUARIO.
-  if (email) {
-    await autoLinkParticipantByEmail(created.id, email);
-  }
   await logAction(
     user.id,
     "CREATE",
     `Participante creado: ${created.internalId} - ${created.fullName}`
   );
-  // Recargar para incluir linkedUserId actualizado
-  const reloaded = await db.participant.findUnique({ where: { id: created.id } });
-  return Response.json(reloaded || created, { status: 201 });
+  return Response.json(created, { status: 201 });
 }

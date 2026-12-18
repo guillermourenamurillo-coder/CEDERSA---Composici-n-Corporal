@@ -7,12 +7,11 @@ import {
   notFoundResponse,
   logAction,
   canViewParticipant,
-  autoLinkParticipantByEmail,
 } from "@/lib/permissions";
 
 // GET /api/participants/[id] — ficha completa del participante.
 // ADMIN, EVALUADOR e INVESTIGADOR: acceso a cualquier ficha.
-// USUARIO: solo su propia ficha (vinculada por linkedUserId o email).
+// USUARIO: solo su propia ficha (vinculada explícitamente por linkedUserId).
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const user = await getAppSession();
   if (!user) return unauthorizedResponse();
@@ -62,7 +61,9 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
     }
   }
 
-  // linkedUserId: permitir vincular/desvincular manualmente
+  // linkedUserId: vínculo explícito elegido por el personal en el selector.
+  // Si el selector no cambia, se envía el mismo valor y el vínculo se conserva.
+  // Validaciones: la cuenta debe existir, ser USUARIO y no estar vinculada a otro participante.
   let linkedUserId = existing.linkedUserId;
   if (body.linkedUserId !== undefined) {
     if (body.linkedUserId === "" || body.linkedUserId === null) {
@@ -113,10 +114,8 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
     },
   });
 
-  // Auto-vincular si hay email y no hay linkedUserId
-  if (newEmail && !linkedUserId) {
-    await autoLinkParticipantByEmail(id, newEmail);
-  }
+  // Sin auto-vinculación por correo (privacidad): el email del participante es
+  // solo un dato de contacto; el vínculo se guarda únicamente desde el selector.
 
   await logAction(user.id, "UPDATE", `Participante actualizado: ${updated.internalId}`);
   const reloaded = await db.participant.findUnique({ where: { id } });

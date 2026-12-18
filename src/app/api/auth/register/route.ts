@@ -1,12 +1,14 @@
 import { NextRequest } from "next/server";
 import { db } from "@/lib/db";
-import { autoLinkUserToParticipant } from "@/lib/permissions";
 import bcrypt from "bcryptjs";
 
 // POST /api/auth/register — registro público de nuevas cuentas.
 // Por defecto, las nuevas cuentas se crean con rol USUARIO (principio de
 // menor privilegio). Un administrador podrá cambiar el rol posteriormente
 // desde el panel Ajustes → Usuarios.
+// NOTA DE PRIVACIDAD: el registro NO vincula la cuenta a ninguna ficha de
+// participante. La coincidencia de correo no es prueba de identidad; el
+// personal del centro debe verificar la identidad y vincular manualmente.
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
@@ -79,8 +81,8 @@ export async function POST(req: NextRequest) {
       // la bitácora no debe bloquear el registro
     }
 
-    // Vincular automáticamente con Participant existente si el email coincide.
-    await autoLinkUserToParticipant(user.id, user.email);
+    // Sin vinculación automática a Participant (privacidad): el acceso a una
+    // ficha requiere vinculación manual por parte del personal del centro.
 
     return Response.json(
       {

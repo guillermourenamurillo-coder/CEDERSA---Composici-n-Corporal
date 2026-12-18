@@ -162,9 +162,9 @@ export function MiEvolucionSection() {
             <div>
               <h3 className="text-base font-semibold">Aún no tiene evaluaciones vinculadas</h3>
               <p className="text-sm text-muted-foreground mt-1 max-w-md">
-                Solicite al personal del centro que registre su correo electrónico
-                en su ficha de participante. Una vez vinculado, podrá ver aquí sus
-                evaluaciones, gráficos de evolución y descargar sus reportes.
+                Solicite al personal del centro que vincule su cuenta a su ficha.
+                Una vez vinculado, podrá ver aquí sus evaluaciones, gráficos de
+                evolución y descargar sus reportes.
               </p>
             </div>
           </CardContent>

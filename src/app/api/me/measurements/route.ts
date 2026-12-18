@@ -8,6 +8,7 @@ import {
 
 // GET /api/me/measurements — devuelve las mediciones del USUARIO autenticado.
 // Solo aplica a rol USUARIO. Incluye la evolución completa con device y equation.
+// PRIVACIDAD: la búsqueda del participante es EXCLUSIVAMENTE por linkedUserId.
 export async function GET(req: NextRequest) {
   const user = await getAppSession();
   if (!user) return unauthorizedResponse();
@@ -17,19 +18,14 @@ export async function GET(req: NextRequest) {
       { status: 403 }
     );
   }
-  // Buscar participante vinculado
+  // Buscar participante vinculado únicamente por linkedUserId
   const participant = await db.participant.findFirst({
-    where: {
-      OR: [
-        { linkedUserId: user.id },
-        { email: { equals: user.email, mode: "insensitive" } },
-      ],
-    },
+    where: { linkedUserId: user.id },
     select: { id: true },
   });
   if (!participant) {
     return notFoundResponse(
-      "Aún no tiene evaluaciones vinculadas. Solicite al personal del centro que registre su correo en su ficha."
+      "Aún no tiene evaluaciones vinculadas. Solicite al personal del centro que vincule su cuenta a su ficha."
     );
   }
   const url = new URL(req.url);

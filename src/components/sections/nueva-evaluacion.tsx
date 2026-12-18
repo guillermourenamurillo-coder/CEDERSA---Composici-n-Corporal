@@ -36,10 +36,13 @@ import {
   Save,
   FlaskConical,
   FileDown,
+  Usb,
+  AlertTriangle,
 } from "lucide-react";
 import { useAppStore } from "@/stores/app-store";
 import { AccessRestricted } from "@/components/access-restricted";
 import { QualityBadge, InBodyBadge, CalculatedBadge, fmt } from "./_shared";
+import { InBodyUsbPanel, type InBodyUsbResult } from "./inbody-usb-panel";
 
 interface Participant {
   id: string;
@@ -142,6 +145,16 @@ function NuevaEvaluacionInner() {
   const [selection, setSelection] = useState<SelectionResult | null>(null);
   const [preview, setPreview] = useState<any>(null);
   const [savedId, setSavedId] = useState<string | null>(null);
+  // Campos JSON extendidos que entrega el panel USB (se guardan aparte del resto de `bia`).
+  const [usbExtras, setUsbExtras] = useState<{
+    inbodySegmentalLean: string | null;
+    multiFreqData: string | null;
+    inbodyRawJson: string | null;
+  } | null>(null);
+
+  // Web Serial solo está disponible en Chrome/Edge (y en contexto seguro).
+  const serialSupported =
+    typeof navigator !== "undefined" && "serial" in navigator;
 
   const { data: participants } = useApiQuery<Participant[]>("/api/participants");
   const { data: devices } = useApiQuery<Device[]>("/api/devices");
@@ -237,6 +250,30 @@ function NuevaEvaluacionInner() {
     return { heightCm, R, Xc, weightKg, heightM, ri, pa };
   }, [participant, bia]);
 
+  // Al recibir un resultado del InBody 230 por USB: llenar `bia` con los campos
+  // del equipo (como texto) y guardar aparte los JSON extendidos. La grasa
+  // visceral no llega por USB: el evaluador la copia de la pantalla del InBody.
+  function handleUsbResult(r: InBodyUsbResult) {
+    const f = r.fields;
+    setBia((b) => ({
+      ...b,
+      weightKg: f.weightKg != null ? String(f.weightKg) : b.weightKg,
+      heightCm: f.heightCm != null ? String(f.heightCm) : b.heightCm,
+      inbodyMuscleMass: f.inbodyMuscleMass != null ? String(f.inbodyMuscleMass) : "",
+      inbodyFatMass: f.inbodyFatMass != null ? String(f.inbodyFatMass) : "",
+      inbodyFatPercent: f.inbodyFatPercent != null ? String(f.inbodyFatPercent) : "",
+      inbodyVisceralFat: "",
+      inbodyTBW: f.inbodyTBW != null ? String(f.inbodyTBW) : "",
+      inbodyECW: f.inbodyECW != null ? String(f.inbodyECW) : "",
+      inbodyICW: f.inbodyICW != null ? String(f.inbodyICW) : "",
+    }));
+    setUsbExtras({
+      inbodySegmentalLean: r.fields.inbodySegmentalLean ?? null,
+      multiFreqData: r.fields.multiFreqData ?? null,
+      inbodyRawJson: r.fields.inbodyRawJson ?? null,
+    });
+  }
+
   async function save() {
     if (!participant || !deviceId) {
       toast.error("Faltan datos obligatorios");
@@ -251,6 +288,14 @@ function NuevaEvaluacionInner() {
       ),
       heightCm: computed?.heightCm,
       dataOrigin,
+      // Campos extendidos que solo entrega la lectura directa por USB.
+      ...(dataOrigin === "USB" && usbExtras
+        ? {
+            inbodySegmentalLean: usbExtras.inbodySegmentalLean,
+            multiFreqData: usbExtras.multiFreqData,
+            inbodyRawJson: usbExtras.inbodyRawJson,
+          }
+        : {}),
       equationId: equationId || null,
       qualityScore,
       qualityNotes,
@@ -283,11 +328,16 @@ function NuevaEvaluacionInner() {
       case 0:
         return !!participantId;
       case 1:
-        return !!deviceId;
+        return !!deviceId && !(dataOrigin === "USB" && !serialSupported);
       case 2:
         return true;
       case 3:
-        return !!(bia.resistanceR || bia.impedanceZ);
+        // El InBody 230 por USB no entrega R/Z globales: basta el peso del equipo.
+        return !!(
+          bia.resistanceR ||
+          bia.impedanceZ ||
+          (dataOrigin === "USB" && bia.weightKg)
+        );
       default:
         return true;
     }
@@ -411,9 +461,30 @@ function NuevaEvaluacionInner() {
                   <SelectItem value="CSV">Importar CSV (exportación InBody)</SelectItem>
                   <SelectItem value="XLSX">Importar Excel (exportación InBody)</SelectItem>
                   <SelectItem value="API">API oficial InBody</SelectItem>
+                  <SelectItem value="USB">InBody 230 por USB (Chrome/Edge)</SelectItem>
                 </SelectContent>
               </Select>
             </div>
+            {dataOrigin === "USB" && serialSupported && (
+              <Alert>
+                <Usb className="w-4 h-4" />
+                <AlertTitle>InBody 230 por USB</AlertTitle>
+                <AlertDescription>
+                  Use Chrome o Edge y cierre LookinBody: el puerto solo puede usarlo un
+                  programa a la vez.
+                </AlertDescription>
+              </Alert>
+            )}
+            {dataOrigin === "USB" && !serialSupported && (
+              <Alert variant="destructive">
+                <AlertTriangle className="w-4 h-4" />
+                <AlertTitle>Este navegador no soporta Web Serial</AlertTitle>
+                <AlertDescription>
+                  Su navegador no permite leer el puerto serie. Use Chrome o Edge en
+                  escritorio o elija otro origen de datos.
+                </AlertDescription>
+              </Alert>
+            )}
             {dataOrigin === "API" && (
               <Alert>
                 <Info className="w-4 h-4" />
@@ -490,6 +561,16 @@ function NuevaEvaluacionInner() {
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-5">
+            {dataOrigin === "USB" && participant && (
+              <InBodyUsbPanel
+                participant={{
+                  heightCm: participant.heightCm,
+                  sex: participant.sex,
+                  birthDate: participant.birthDate,
+                }}
+                onResult={handleUsbResult}
+              />
+            )}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <NumField label="Peso (kg)" value={bia.weightKg} onChange={(v) => setBia({ ...bia, weightKg: v })} />
               <NumField label="Altura (cm)" value={bia.heightCm} onChange={(v) => setBia({ ...bia, heightCm: v })} placeholder={participant?.heightCm ? String(participant.heightCm) : ""} />
@@ -509,9 +590,9 @@ function NuevaEvaluacionInner() {
                 <NumField label="Masa grasa (kg)" value={bia.inbodyFatMass} onChange={(v) => setBia({ ...bia, inbodyFatMass: v })} />
                 <NumField label="% Grasa" value={bia.inbodyFatPercent} onChange={(v) => setBia({ ...bia, inbodyFatPercent: v })} />
                 <NumField label="Grasa visceral" value={bia.inbodyVisceralFat} onChange={(v) => setBia({ ...bia, inbodyVisceralFat: v })} />
-                <NumField label="Agua total (kg)" value={bia.inbodyTBW} onChange={(v) => setBia({ ...bia, inbodyTBW: v })} />
-                <NumField label="Agua extracel. (kg)" value={bia.inbodyECW} onChange={(v) => setBia({ ...bia, inbodyECW: v })} />
-                <NumField label="Agua intracel. (kg)" value={bia.inbodyICW} onChange={(v) => setBia({ ...bia, inbodyICW: v })} />
+                <NumField label="Agua total (L)" value={bia.inbodyTBW} onChange={(v) => setBia({ ...bia, inbodyTBW: v })} />
+                <NumField label="Agua extracel. (L)" value={bia.inbodyECW} onChange={(v) => setBia({ ...bia, inbodyECW: v })} />
+                <NumField label="Agua intracel. (L)" value={bia.inbodyICW} onChange={(v) => setBia({ ...bia, inbodyICW: v })} />
               </div>
             </div>
             {computed?.ri && (
@@ -585,9 +666,9 @@ function NuevaEvaluacionInner() {
                 <Row label="Masa grasa" value={fmt(bia.inbodyFatMass ? Number(bia.inbodyFatMass) : null, 1, " kg")} />
                 <Row label="% grasa" value={fmt(bia.inbodyFatPercent ? Number(bia.inbodyFatPercent) : null, 1, " %")} />
                 <Row label="Grasa visceral" value={fmt(bia.inbodyVisceralFat ? Number(bia.inbodyVisceralFat) : null)} />
-                <Row label="Agua corporal total" value={fmt(bia.inbodyTBW ? Number(bia.inbodyTBW) : null, 1, " kg")} />
-                <Row label="Agua extracelular" value={fmt(bia.inbodyECW ? Number(bia.inbodyECW) : null, 1, " kg")} />
-                <Row label="Agua intracelular" value={fmt(bia.inbodyICW ? Number(bia.inbodyICW) : null, 1, " kg")} />
+                <Row label="Agua corporal total" value={fmt(bia.inbodyTBW ? Number(bia.inbodyTBW) : null, 1, " L")} />
+                <Row label="Agua extracelular" value={fmt(bia.inbodyECW ? Number(bia.inbodyECW) : null, 1, " L")} />
+                <Row label="Agua intracelular" value={fmt(bia.inbodyICW ? Number(bia.inbodyICW) : null, 1, " L")} />
                 <p className="text-[11px] text-cedersa-orange pt-2">
                   Resultado proporcionado por el dispositivo InBody.
                 </p>

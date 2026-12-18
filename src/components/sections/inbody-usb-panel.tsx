@@ -1,0 +1,426 @@
+"use client";
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import {
+  Usb,
+  Loader2,
+  X,
+  History,
+  AlertTriangle,
+  CheckCircle2,
+  Info,
+} from "lucide-react";
+import {
+  InBody230Client,
+  INBODY230_USB_FILTER,
+  decodeDP,
+  decodeDR,
+  toMeasurementFields,
+} from "@/lib/inbody/inbody230";
+import { fmt } from "./_shared";
+
+type DpResult = ReturnType<typeof decodeDP>;
+type DrResult = ReturnType<typeof decodeDR>;
+type UsbFields = ReturnType<typeof toMeasurementFields>;
+
+/** Resultado completo que entrega el cliente del InBody 230. */
+export interface InBodyUsbResult {
+  dp: DpResult;
+  dr: DrResult;
+  receivedAt: string;
+  fields: UsbFields;
+}
+
+const SEGMENT_LABELS: Record<string, string> = {
+  rightArm: "Brazo der.",
+  leftArm: "Brazo izq.",
+  trunk: "Tronco",
+  rightLeg: "Pierna der.",
+  leftLeg: "Pierna izq.",
+};
+
+// Letras de estado de P0 (ver módulo): i/b/l = en espera, m = midiendo, r = listo.
+const STATUS_TEXT: Record<string, string> = {
+  i: "Esperando que el participante se suba al InBody",
+  b: "Esperando que el participante se suba al InBody",
+  l: "Esperando que el participante se suba al InBody",
+  m: "Midiendo…",
+  r: "Resultado listo, descargando…",
+};
+
+function fullYears(birthDate: string): number {
+  const b = new Date(birthDate);
+  const now = new Date();
+  let age = now.getFullYear() - b.getFullYear();
+  const m = now.getMonth() - b.getMonth();
+  if (m < 0 || (m === 0 && now.getDate() < b.getDate())) age--;
+  return age;
+}
+
+function fmtDateTime(iso: string | null): string {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return iso;
+  return d.toLocaleString("es-CR", { dateStyle: "short", timeStyle: "short" });
+}
+
+/**
+ * Panel de lectura directa del InBody 230 por USB (Web Serial, Chrome/Edge).
+ * Al recibir un resultado llama a onResult para que el asistente llene el
+ * estado `bia` y guarde aparte los campos JSON extendidos.
+ */
+export function InBodyUsbPanel({
+  participant,
+  onResult,
+}: {
+  participant: { heightCm: number; sex: string; birthDate: string };
+  onResult: (r: InBodyUsbResult) => void;
+}) {
+  const serialSupported = typeof navigator !== "undefined" && "serial" in navigator;
+  const [busy, setBusy] = useState<null | "fresh" | "last">(null);
+  const [statusText, setStatusText] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [result, setResult] = useState<InBodyUsbResult | null>(null);
+  const [pendingLast, setPendingLast] = useState<InBodyUsbResult | null>(null);
+  const clientRef = useRef<InBody230Client | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+
+  // Cerrar siempre la conexión al desmontar el componente.
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+      void clientRef.current?.close().catch(() => undefined);
+    };
+  }, []);
+
+  /** Puerto ya autorizado (getPorts) con VID/PID del FTDI del InBody 230,
+   *  o solicitud de permiso al usuario (requestPort) si no hay ninguno. */
+  async function acquirePort(): Promise<SerialPort> {
+    const ports = await navigator.serial.getPorts();
+    const match = ports.find((p) => {
+      const info = p.getInfo();
+      return (
+        info.usbVendorId === INBODY230_USB_FILTER.usbVendorId &&
+        info.usbProductId === INBODY230_USB_FILTER.usbProductId
+      );
+    });
+    if (match) return match;
+    return navigator.serial.requestPort({ filters: [INBODY230_USB_FILTER] });
+  }
+
+  async function run(mode: "fresh" | "last") {
+    setError(null);
+    setPendingLast(null);
+    setBusy(mode);
+    setStatusText("Abriendo el puerto serie…");
+    const ac = new AbortController();
+    abortRef.current = ac;
+    let client: InBody230Client | null = null;
+    try {
+      client = new InBody230Client(await acquirePort());
+      clientRef.current = client;
+      await client.open();
+      const r = await client.waitForResult({
+        onStatus: (s) => setStatusText(STATUS_TEXT[s] ?? `Estado del equipo: ${s}`),
+        signal: ac.signal,
+        freshOnly: mode === "fresh",
+      });
+      if (mode === "fresh") {
+        setResult(r);
+        onResult(r);
+        setStatusText("Resultado recibido");
+      } else {
+        setPendingLast(r);
+        setStatusText("");
+      }
+    } catch (e: any) {
+      if (ac.signal.aborted) {
+        setStatusText("Lectura cancelada");
+      } else if (e?.name === "NotFoundError") {
+        // El usuario cerró el diálogo del navegador sin elegir un puerto.
+        setError("No se seleccionó ningún puerto USB del InBody 230.");
+        setStatusText("");
+      } else {
+        setError(e?.message || "Error al comunicarse con el InBody 230");
+        setStatusText("");
+      }
+    } finally {
+      // Siempre cerrar: al terminar, al cancelar y en error.
+      abortRef.current = null;
+      if (client) void client.close().catch(() => undefined);
+      clientRef.current = null;
+      setBusy(null);
+    }
+  }
+
+  function cancel() {
+    abortRef.current?.abort();
+    void clientRef.current?.close().catch(() => undefined);
+  }
+
+  // Advertencias de consistencia (no bloquean el guardado).
+  const warnings = useMemo(() => {
+    const w: string[] = [];
+    if (!result) return w;
+    const { dp, dr } = result;
+    if (dp.heightCm != null && Math.abs(dp.heightCm - participant.heightCm) > 1) {
+      w.push(
+        `La estatura del resultado (${fmt(dp.heightCm, 1, " cm")}) difiere más de 1 cm de la estatura de la ficha (${fmt(participant.heightCm, 1, " cm")}).`
+      );
+    }
+    if (dp.sex === "M") {
+      if (participant.sex !== "MASCULINO") {
+        w.push(
+          `El sexo del resultado (M) no corresponde al sexo de la ficha (${participant.sex}).`
+        );
+      }
+    } else {
+      // Solo el código "M" está confirmado en el protocolo observado.
+      w.push(
+        `Sexo no verificado: el equipo envió el código "${dp.sex || "—"}", que no se puede contrastar con el sexo de la ficha.`
+      );
+    }
+    const fichaAge = fullYears(participant.birthDate);
+    if (dp.age != null && dp.age !== fichaAge) {
+      w.push(
+        `La edad del resultado (${dp.age} años) difiere de la calculada con la fecha de nacimiento de la ficha (${fichaAge} años).`
+      );
+    }
+    if (dr.deviceDateTime) {
+      const t = new Date(dr.deviceDateTime).getTime();
+      if (!isNaN(t) && Math.abs(Date.now() - t) > 5 * 60 * 1000) {
+        w.push(
+          "El reloj del InBody está desajustado: la fecha/hora del equipo difiere más de 5 minutos de la hora actual."
+        );
+      }
+    }
+    return w;
+  }, [result, participant]);
+
+  if (!serialSupported) {
+    return (
+      <Alert variant="destructive">
+        <AlertTriangle className="w-4 h-4" />
+        <AlertTitle>Este navegador no soporta Web Serial</AlertTitle>
+        <AlertDescription>
+          Use Chrome o Edge en escritorio para leer el InBody 230 por USB, o
+          elija otro origen de datos.
+        </AlertDescription>
+      </Alert>
+    );
+  }
+
+  return (
+    <Card className="border-t-4 border-t-[var(--cedersa-orange)]">
+      <CardHeader>
+        <CardTitle className="text-base flex items-center gap-2">
+          <Usb className="w-4 h-4" /> InBody 230 por USB
+        </CardTitle>
+        <CardDescription>
+          Lectura directa del equipo. Cierre LookinBody antes de conectar: el
+          puerto solo puede usarlo un programa a la vez.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        {/* Controles */}
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            onClick={() => run("fresh")}
+            disabled={busy !== null}
+          >
+            {busy === "fresh" ? (
+              <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+            ) : (
+              <Usb className="w-4 h-4 mr-2" />
+            )}
+            {busy === "fresh" ? "Conectando…" : "Conectar con el InBody"}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => run("last")}
+            disabled={busy !== null}
+          >
+            {busy === "last" ? (
+              <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+            ) : (
+              <History className="w-4 h-4 mr-2" />
+            )}
+            Importar el último resultado del equipo
+          </Button>
+          {busy !== null && (
+            <Button type="button" variant="destructive" onClick={cancel}>
+              <X className="w-4 h-4 mr-2" /> Cancelar
+            </Button>
+          )}
+        </div>
+
+        {/* Estado en vivo */}
+        {busy !== null && statusText && (
+          <div className="flex items-center gap-2 text-sm text-muted-foreground">
+            <Loader2 className="w-4 h-4 animate-spin" />
+            {statusText}
+          </div>
+        )}
+        {busy === null && statusText && (
+          <div className="flex items-center gap-2 text-sm text-muted-foreground">
+            <Info className="w-4 h-4" />
+            {statusText}
+          </div>
+        )}
+
+        {/* Error */}
+        {error && (
+          <Alert variant="destructive">
+            <AlertTriangle className="w-4 h-4" />
+            <AlertTitle>No se pudo leer el InBody</AlertTitle>
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
+        )}
+
+        {/* Confirmación para importar el último resultado del equipo */}
+        {pendingLast && (
+          <Alert>
+            <History className="w-4 h-4" />
+            <AlertTitle>¿Importar el último resultado del equipo?</AlertTitle>
+            <AlertDescription className="space-y-2">
+              <div>
+                El equipo conserva un resultado con fecha/hora{" "}
+                <strong>{fmtDateTime(pendingLast.dr.deviceDateTime)}</strong> y
+                peso <strong>{fmt(pendingLast.dp.weightKg, 1, " kg")}</strong>.
+                Verifique que corresponde al participante seleccionado antes de
+                aplicarlo.
+              </div>
+              <div className="flex gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => {
+                    setResult(pendingLast);
+                    onResult(pendingLast);
+                    setPendingLast(null);
+                    setStatusText("Resultado importado");
+                  }}
+                >
+                  <CheckCircle2 className="w-4 h-4 mr-1" /> Aplicar
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setPendingLast(null)}
+                >
+                  Descartar
+                </Button>
+              </div>
+            </AlertDescription>
+          </Alert>
+        )}
+
+        {/* Resumen visual del resultado */}
+        {result && (
+          <div className="space-y-3">
+            <div className="flex items-center gap-2 text-sm">
+              <CheckCircle2 className="w-4 h-4 text-cedersa-blue" />
+              <span>
+                Resultado recibido del equipo ({fmtDateTime(result.receivedAt)}).
+                Copie la <strong>grasa visceral</strong> desde la pantalla del
+                InBody en el campo correspondiente.
+              </span>
+            </div>
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+              {/* Composición corporal */}
+              <div className="rounded-md border overflow-hidden">
+                <table className="w-full text-sm">
+                  <tbody>
+                    <SumRow label="Agua total (L)" value={fmt(result.dr.tbwL, 1)} />
+                    <SumRow label="Proteína (kg)" value={fmt(result.dr.proteinKg, 1)} />
+                    <SumRow label="Minerales (kg)" value={fmt(result.dr.mineralKg, 1)} />
+                    <SumRow label="Grasa (kg)" value={fmt(result.dr.bodyFatMassKg, 1)} />
+                    <SumRow label="MLG (kg)" value={fmt(result.dr.ffmKg, 1)} />
+                    <SumRow label="MME (kg)" value={fmt(result.dr.smmKg, 1)} />
+                    <SumRow label="IMC" value={fmt(result.dr.bmi, 1)} />
+                    <SumRow label="% grasa" value={fmt(result.dr.pbf, 1)} />
+                    <SumRow label="Metabolismo basal (kcal)" value={fmt(result.dr.bmrKcal, 0)} />
+                  </tbody>
+                </table>
+              </div>
+              {/* Por segmento */}
+              <div className="rounded-md border overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="bg-muted/50 text-[11px] text-muted-foreground">
+                      <th className="text-left font-medium px-2 py-1.5">Segmento</th>
+                      <th className="text-right font-medium px-2 py-1.5">Magra (kg)</th>
+                      <th className="text-right font-medium px-2 py-1.5">Grasa (kg)</th>
+                      <th className="text-right font-medium px-2 py-1.5">Z 20 kHz</th>
+                      <th className="text-right font-medium px-2 py-1.5">Z 100 kHz</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {Object.keys(SEGMENT_LABELS).map((k) => (
+                      <tr key={k} className="border-t">
+                        <td className="px-2 py-1.5">{SEGMENT_LABELS[k]}</td>
+                        <td className="text-right px-2 py-1.5 tabular-nums">
+                          {fmt(result.dr.segmental.leanKg[k], 1)}
+                        </td>
+                        <td className="text-right px-2 py-1.5 tabular-nums">
+                          {fmt(result.dr.segmental.fatKg[k], 1)}
+                        </td>
+                        <td className="text-right px-2 py-1.5 tabular-nums">
+                          {fmt(result.dr.impedance["20"][k], 0)}
+                        </td>
+                        <td className="text-right px-2 py-1.5 tabular-nums">
+                          {fmt(result.dr.impedance["100"][k], 0)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Advertencias */}
+            {warnings.length > 0 ? (
+              <Alert className="border-amber-500/50 bg-amber-500/10 text-amber-900 dark:text-amber-200 [&>svg]:text-amber-600">
+                <AlertTriangle className="w-4 h-4" />
+                <AlertTitle>Verifique antes de guardar</AlertTitle>
+                <AlertDescription>
+                  <ul className="list-disc pl-4 space-y-1">
+                    {warnings.map((w, i) => (
+                      <li key={i}>{w}</li>
+                    ))}
+                  </ul>
+                </AlertDescription>
+              </Alert>
+            ) : (
+              <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                <CheckCircle2 className="w-4 h-4 text-cedersa-blue" />
+                Estatura, sexo, edad y reloj del equipo coinciden con la ficha.
+              </div>
+            )}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function SumRow({ label, value }: { label: string; value: string }) {
+  return (
+    <tr className="border-t first:border-t-0">
+      <td className="px-2 py-1.5 text-muted-foreground">{label}</td>
+      <td className="px-2 py-1.5 text-right font-semibold tabular-nums">{value}</td>
+    </tr>
+  );
+}

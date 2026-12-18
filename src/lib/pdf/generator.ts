@@ -154,9 +154,9 @@ export function generateMeasurementPdf(measurement: MeasurementWithRelations): B
       ["Masa grasa (kg)", fmt(measurement.inbodyFatMass)],
       ["% de grasa", fmt(measurement.inbodyFatPercent, " %")],
       ["Grasa visceral", fmt(measurement.inbodyVisceralFat)],
-      ["Agua corporal total (kg)", fmt(measurement.inbodyTBW)],
-      ["Agua extracelular (kg)", fmt(measurement.inbodyECW)],
-      ["Agua intracelular (kg)", fmt(measurement.inbodyICW)],
+      ["Agua corporal total (L)", fmt(measurement.inbodyTBW)],
+      ["Agua extracelular (L)", fmt(measurement.inbodyECW)],
+      ["Agua intracelular (L)", fmt(measurement.inbodyICW)],
     ],
     theme: "striped",
     headStyles: { fillColor: [224, 123, 0], textColor: 255, fontSize: 9 }, // naranja CEDERSA (InBody)

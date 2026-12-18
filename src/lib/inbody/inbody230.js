@@ -13,9 +13,12 @@
  *   Números: float32 little-endian escrito como 8 caracteres hex ASCII.
  *
  * Comandos usados (los únicos que este módulo envía):
- *   P0  estado → 'i','b','l' (en espera), 'm' (midiendo), 'r' (resultado listo)
+ *   P0  estado → 'b','l' (en espera), 'i' (pesado, espera datos), 'm' (midiendo), 'r' (resultado listo)
  *   DP  encabezado del resultado: ID, sexo, estatura, edad, peso
  *   DR  resultado completo (≈2451 bytes)
+ *   MV  consulta de configuración (responde MW), se envía antes de MS como hace LookinBody
+ *   MS  datos del participante (ID, sexo, estatura, edad). Validado el 18-12-2026:
+ *       el equipo devuelve un eco con los mismos campos + el peso, y la medición arranca sola.
  */
 
 export const INBODY230_USB_FILTER = { usbVendorId: 0x0403, usbProductId: 0x6001 };
@@ -38,7 +41,58 @@ export const COMMANDS = Object.freeze({
   P0: buildFrame([0x50, 0x30]),
   DP: buildFrame([0x44, 0x50]),
   DR: buildFrame([0x44, 0x52, ESC]),
+  MV: buildFrame([0x4d, 0x56]),
 });
+
+/** 170.0 → "00002A43" (float32 little-endian en hex ASCII)  @param {number} x */
+export function floatToHex(x) {
+  const dv = new DataView(new ArrayBuffer(4));
+  dv.setFloat32(0, x, true);
+  let s = "";
+  for (let i = 0; i < 4; i++) s += dv.getUint8(i).toString(16).toUpperCase().padStart(2, "0");
+  return s;
+}
+
+/** Caracteres de ID aceptados al enviar MS. Probados en el equipo: IDs de 8, 9 y 10 caracteres
+ *  (10 = formato automático de CEDERSA "P-" + 8) con letras mayúsculas, dígitos y guion. */
+export const MS_ID_PATTERN = /^[A-Za-z0-9-]{1,14}$/;
+export const MS_ID_TESTED_MAX = 10;
+
+/**
+ * @typedef {{ id: string, sex: "M"|"F", heightCm: number, age: number }} InBodyParticipant
+ * Arma la trama MS idéntica a la de LookinBody. La estatura se redondea a cm enteros
+ * (lo probado); la edad, a años enteros.
+ * @param {InBodyParticipant} p @returns {Uint8Array}
+ */
+export function buildMS(p) {
+  if (!MS_ID_PATTERN.test(p.id || "")) throw new Error("ID no válido para el InBody: use solo letras, dígitos y guion (máx. 14).");
+  if (p.sex !== "M" && p.sex !== "F") throw new Error("Sexo no válido: debe ser M o F.");
+  const h = Math.round(Number(p.heightCm));
+  const a = Math.round(Number(p.age));
+  if (!(h >= 90 && h <= 230)) throw new Error("Estatura fuera de rango (90–230 cm).");
+  if (!(a >= 3 && a <= 99)) throw new Error("Edad fuera de rango (3–99 años).");
+  const asc = (/** @type {string} */ s) => Array.from(s, (c) => c.charCodeAt(0));
+  return buildFrame([
+    ...asc("MS"), ...asc(p.id), ESC, ...asc(p.sex), ESC,
+    ...asc(floatToHex(h)), SUB, ...asc(floatToHex(a)), SUB, 0x1c, ESC,
+    0x1c, 0x19, ESC,
+    ...asc("00000000"), SUB, ...asc("0"), ESC, ...asc("0"), ESC,
+  ]);
+}
+
+/**
+ * Compara el eco del equipo con el MS enviado (campos ID, sexo, estatura/edad y fijo).
+ * @param {Uint8Array} sent @param {Frame} echo
+ * @returns {{ ok: boolean, weightKg: number|null }}
+ */
+export function checkMSEcho(sent, echo) {
+  const f = String.fromCharCode(ESC);
+  const sentFields = parseFrame(sent).data.split(f);
+  const echoFields = echo.data.split(f);
+  const ok = echo.cmd === "MS" && [0, 1, 2, 3].every((i) => sentFields[i] === echoFields[i]);
+  const m = (echoFields[5] || "").match(/[0-9A-F]{8}/);
+  return { ok, weightKg: m ? hexToFloat(m[0]) : null };
+}
 
 /** @param {number} lo @param {number} hi */
 export function frameLength(lo, hi) { return (hi - 10) * 64 + (lo - 4); }
@@ -113,7 +167,7 @@ export function decodeDP(p) {
   const nums = (rest.match(/[0-9A-F]{8}/g) || []).map(hexToFloat);
   return {
     id: fields[0] || "",
-    sex: fields[1] || "",            // "M" / ¿"F"? (solo se ha visto "M")
+    sex: fields[1] || "",            // "M" / "F"
     heightCm: nums.length > 0 ? nums[0] : null,
     age: nums.length > 1 ? Math.round(nums[1]) : null,
     weightKg: nums.length > 2 ? nums[nums.length - 1] : null,
@@ -125,7 +179,8 @@ export const DR_INDEX = Object.freeze({
   icwL: 0, ecwL: 1, proteinKg: 2, mineralKg: 3, bodyFatMassKg: 4, tbwL: 5,
   softLeanMassKg: 6, ffmKg: 7, boneMineralKg: 8, smmKg: 18, bmi: 22, pbf: 24, whr: 25,
   targetWeightKg: 64, weightControlKg: 65, fatControlKg: 66, muscleControlKg: 67, bmrKcal: 70,
-  visceralFatCandidate: 234, // NO confirmado: valor cercano pero no idéntico al nivel de la hoja
+  // El nivel de grasa visceral NO viene en el DR (verificado con 2 hojas): lo calcula LookinBody.
+  waterL: [231, 232, 233, 234, 235], // agua por segmento (L) = magra × ACT/MMB
   leanKg: [27, 28, 29, 30, 31], leanPct: [37, 38, 39, 40, 41],
   fatKg: [88, 89, 90, 91, 92], fatPct: [260, 261, 262, 263, 264],
   z20: [244, 245, 246, 247, 248], z100: [249, 250, 251, 252, 253],
@@ -161,8 +216,7 @@ export function decodeDR(p) {
     smmKg: v(I.smmKg), bmi: v(I.bmi), pbf: v(I.pbf), whr: v(I.whr), bmrKcal: v(I.bmrKcal),
     targetWeightKg: v(I.targetWeightKg), weightControlKg: v(I.weightControlKg),
     fatControlKg: v(I.fatControlKg), muscleControlKg: v(I.muscleControlKg),
-    visceralFatCandidate: v(I.visceralFatCandidate),
-    segmental: { leanKg: seg(I.leanKg), leanPct: seg(I.leanPct), fatKg: seg(I.fatKg), fatPct: seg(I.fatPct) },
+    segmental: { leanKg: seg(I.leanKg), leanPct: seg(I.leanPct), fatKg: seg(I.fatKg), fatPct: seg(I.fatPct), waterL: seg(I.waterL) },
     impedance: { "20": seg(I.z20), "100": seg(I.z100) },
     ranges: Object.fromEntries(Object.entries(I.range).map(([k, [lo, hi]]) => [k, [values[lo], values[hi]]])),
     header: fields.slice(0, 4),
@@ -206,7 +260,8 @@ export function toMeasurementFields(dp, dr, raw = {}) {
 const sleep = (/** @type {number} */ ms) => new Promise((r) => setTimeout(r, ms));
 
 /**
- * Cliente Web Serial (Chrome/Edge). Solo envía P0, DP y DR.
+ * Cliente Web Serial (Chrome/Edge). waitForResult solo envía P0, DP y DR;
+ * measureWithParticipant envía además MV y MS (una sola vez).
  * Uso:
  *   const port = await navigator.serial.requestPort({ filters: [INBODY230_USB_FILTER] });
  *   const c = new InBody230Client(port); await c.open();
@@ -283,12 +338,62 @@ export class InBody230Client {
       if (s === "r" && (!freshOnly || sawMeasuring)) break;
       await sleep(pollMs);
     }
+    return this._download();
+  }
+
+  async _download() {
     await sleep(300);
     const dpF = await this.request(COMMANDS.DP, "DP", 3000);
     await sleep(300);
     const drF = await this.request(COMMANDS.DR, "DR", 8000);
     const dp = decodeDP(dpF), dr = decodeDR(drF);
     return { dp, dr, receivedAt: new Date().toISOString(), fields: toMeasurementFields(dp, dr, { dpFrame: dpF.bytes, drFrame: drF.bytes }) };
+  }
+
+  /**
+   * Flujo con envío de datos (validado el 18-12-2026):
+   *   P0 hasta que el estado pase a 'i' DESPUÉS de haber visto 'b' o 'l' en esta sesión
+   *   → MV → MS (UNA sola vez) → validar eco → P0 hasta 'm' y luego 'r' → DP → DR.
+   * Si el equipo ya estaba en 'i' al conectar, no envía nada: la persona debe bajarse y volver a subirse.
+   * Si el eco no coincide, lanza un error y NO descarga resultado.
+   * @param {{ participant: InBodyParticipant, onStatus?: (s: string) => void,
+   *           onEvent?: (e: { type: "ms-sent" } | { type: "ms-accepted", weightKg: number|null }) => void,
+   *           signal?: AbortSignal, pollMs?: number, timeoutMs?: number }} o
+   */
+  async measureWithParticipant(o) {
+    const { participant, onStatus, onEvent, signal, pollMs = 650, timeoutMs = 15 * 60 * 1000 } = o;
+    const ms = buildMS(participant); // valida antes de abrir nada
+    const start = Date.now();
+    let seenIdle = false, sent = false, sawMeasuring = false, misses = 0;
+    for (;;) {
+      if (signal?.aborted) throw new Error("Lectura cancelada");
+      if (Date.now() - start > timeoutMs) throw new Error("Tiempo de espera agotado");
+      let s;
+      try { s = await this.status(); misses = 0; }
+      catch (e) { if (++misses >= 5) throw new Error("El InBody no responde. ¿Está encendido y con LookinBody cerrado?"); await sleep(pollMs); continue; }
+      onStatus?.(s);
+      if (s === "b" || s === "l") seenIdle = true;
+      if (s === "i" && seenIdle && !sent) {
+        await sleep(300);
+        try { await this.request(COMMANDS.MV, "MW", 2000); } catch { /* LookinBody lo envía; no es indispensable */ }
+        await sleep(300);
+        sent = true; // nunca se reenvía, aunque falle el eco
+        onEvent?.({ type: "ms-sent" });
+        const echo = await this.request(ms, "MS", 3000);
+        const chk = checkMSEcho(ms, echo);
+        if (!chk.ok) throw new Error("El InBody no confirmó los datos enviados. Cancele la medición en el equipo y vuelva a intentarlo.");
+        onEvent?.({ type: "ms-accepted", weightKg: chk.weightKg });
+        continue;
+      }
+      if (s === "m" && sent) sawMeasuring = true;
+      if (s === "r" && sent && sawMeasuring) break;
+      await sleep(pollMs);
+    }
+    const r = await this._download();
+    const sentHeight = Math.round(Number(participant.heightCm)), sentAge = Math.round(Number(participant.age));
+    const dpMatchesSent = r.dp.id === participant.id && r.dp.sex === participant.sex &&
+      r.dp.heightCm !== null && Math.abs(r.dp.heightCm - sentHeight) < 0.05 && r.dp.age === sentAge;
+    return { ...r, sentParticipant: { ...participant, heightCm: sentHeight, age: sentAge }, dpMatchesSent };
   }
   async close() {
     this.closed = true;

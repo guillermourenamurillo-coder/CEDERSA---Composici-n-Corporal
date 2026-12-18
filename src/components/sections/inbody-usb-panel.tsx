@@ -18,10 +18,14 @@ import {
   AlertTriangle,
   CheckCircle2,
   Info,
+  Send,
 } from "lucide-react";
 import {
   InBody230Client,
   INBODY230_USB_FILTER,
+  buildMS,
+  MS_ID_PATTERN,
+  MS_ID_TESTED_MAX,
   decodeDP,
   decodeDR,
   toMeasurementFields,
@@ -39,6 +43,9 @@ export interface InBodyUsbResult {
   receivedAt: string;
   fields: UsbFields;
 }
+
+/** Resultado de USB; dpMatchesSent solo lo trae "Enviar datos y medir". */
+type UsbResult = InBodyUsbResult & { dpMatchesSent?: boolean };
 
 const SEGMENT_LABELS: Record<string, string> = {
   rightArm: "Brazo der.",
@@ -75,25 +82,34 @@ function fmtDateTime(iso: string | null): string {
 
 /**
  * Panel de lectura directa del InBody 230 por USB (Web Serial, Chrome/Edge).
- * Al recibir un resultado llama a onResult para que el asistente llene el
- * estado `bia`, guarde aparte los campos JSON extendidos y registre la hora
- * de la medición que corresponde al flujo usado.
+ * "Enviar datos y medir" envía al equipo el ID, sexo, estatura y edad de la
+ * ficha (nunca el nombre ni otros datos personales). Al recibir un resultado
+ * llama a onResult para que el asistente llene el estado `bia`, guarde aparte
+ * los campos JSON extendidos y registre la hora de la medición del flujo usado.
  */
 export function InBodyUsbPanel({
   participant,
   onResult,
 }: {
-  participant: { heightCm: number; sex: string; birthDate: string };
+  participant: {
+    internalId: string;
+    heightCm: number;
+    sex: string;
+    birthDate: string;
+  };
   onResult: (r: InBodyUsbResult, measuredAt: string) => void;
 }) {
   const serialSupported = typeof navigator !== "undefined" && "serial" in navigator;
-  const [busy, setBusy] = useState<null | "fresh" | "last">(null);
+  const [busy, setBusy] = useState<null | "send" | "fresh" | "last">(null);
   const [statusText, setStatusText] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<InBodyUsbResult | null>(null);
+  const [result, setResult] = useState<UsbResult | null>(null);
   const [pendingLast, setPendingLast] = useState<InBodyUsbResult | null>(null);
   const clientRef = useRef<InBody230Client | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  // true cuando ya se enviaron los datos del participante al InBody en la
+  // ejecución en curso (para matizar el mensaje tras cancelar).
+  const msSentRef = useRef(false);
 
   // Cerrar siempre la conexión al desmontar el componente.
   useEffect(() => {
@@ -118,35 +134,97 @@ export function InBodyUsbPanel({
     return navigator.serial.requestPort({ filters: [INBODY230_USB_FILTER] });
   }
 
-  async function run(mode: "fresh" | "last") {
+  async function run(mode: "send" | "fresh" | "last") {
     setError(null);
     setPendingLast(null);
+    // "Enviar datos y medir": validar primero los datos de la ficha con la
+    // misma validación del módulo (buildMS); si algo no sirve, no se conecta.
+    let measure: { id: string; sex: "M" | "F"; heightCm: number; age: number } | null =
+      null;
+    if (mode === "send") {
+      const p = {
+        id: participant.internalId,
+        sex: (participant.sex === "MASCULINO" ? "M" : "F") as "M" | "F",
+        heightCm: participant.heightCm,
+        age: fullYears(participant.birthDate),
+      };
+      try {
+        buildMS(p);
+        measure = p;
+      } catch (e: any) {
+        setError(e?.message || "Los datos de la ficha no son válidos para el InBody.");
+        setStatusText("");
+        return;
+      }
+    }
     setBusy(mode);
     setStatusText("Abriendo el puerto serie…");
     const ac = new AbortController();
     abortRef.current = ac;
+    msSentRef.current = false;
+    let seenIdleInRun = false;
     let client: InBody230Client | null = null;
     try {
       client = new InBody230Client(await acquirePort());
       clientRef.current = client;
       await client.open();
-      const r = await client.waitForResult({
-        onStatus: (s) => setStatusText(STATUS_TEXT[s] ?? `Estado del equipo: ${s}`),
-        signal: ac.signal,
-        freshOnly: mode === "fresh",
-      });
-      if (mode === "fresh") {
+      const r =
+        mode === "send"
+          ? await client.measureWithParticipant({
+              participant: measure!,
+              onStatus: (s) => {
+                if (s === "b" || s === "l") seenIdleInRun = true;
+                // Tras enviar los datos, un "i" no debe tapar el mensaje de
+                // confirmación del equipo.
+                if (!(msSentRef.current && s === "i")) {
+                  setStatusText(
+                    s === "b" || s === "l"
+                      ? "Pida a la persona que se suba a la plataforma descalza"
+                      : s === "i" && !seenIdleInRun
+                      ? "Pida a la persona que se baje y vuelva a subirse"
+                      : s === "i"
+                      ? "Persona en la plataforma…"
+                      : s === "m"
+                      ? "Midiendo… la persona debe sujetar los electrodos de mano"
+                      : STATUS_TEXT[s] ?? `Estado del equipo: ${s}`
+                  );
+                }
+              },
+              onEvent: (ev) => {
+                if (ev.type === "ms-sent") {
+                  msSentRef.current = true;
+                  setStatusText("Enviando datos al InBody…");
+                } else if (ev.type === "ms-accepted") {
+                  setStatusText(
+                    ev.weightKg != null
+                      ? `Datos confirmados por el InBody (peso en plataforma: ${ev.weightKg} kg). Midiendo…`
+                      : "Datos confirmados por el InBody. Midiendo…"
+                  );
+                }
+              },
+              signal: ac.signal,
+            })
+          : await client.waitForResult({
+              onStatus: (s) => setStatusText(STATUS_TEXT[s] ?? `Estado del equipo: ${s}`),
+              signal: ac.signal,
+              freshOnly: mode === "fresh",
+            });
+      if (mode === "last") {
+        setPendingLast(r);
+        setStatusText("");
+      } else {
         setResult(r);
         // La medición se fecha en el momento en que CEDERSA recibió el resultado.
         onResult(r, r.receivedAt);
         setStatusText("Resultado recibido");
-      } else {
-        setPendingLast(r);
-        setStatusText("");
       }
     } catch (e: any) {
       if (ac.signal.aborted) {
-        setStatusText("Lectura cancelada");
+        setStatusText(
+          msSentRef.current
+            ? "Lectura cancelada. Si el InBody ya empezó, cancele la medición en el equipo."
+            : "Lectura cancelada"
+        );
       } else if (e?.name === "NotFoundError") {
         // El usuario cerró el diálogo del navegador sin elegir un puerto.
         setError("No se seleccionó ningún puerto USB del InBody 230.");
@@ -197,6 +275,11 @@ export function InBodyUsbPanel({
         `La edad del resultado (${dp.age} años) difiere de la calculada con la fecha de nacimiento de la ficha (${fichaAge} años).`
       );
     }
+    if (result.dpMatchesSent === false) {
+      w.push(
+        "Los datos del resultado no coinciden con los enviados (ID/sexo/estatura/edad); verifique antes de guardar."
+      );
+    }
     return w;
   }, [result, participant]);
 
@@ -208,6 +291,16 @@ export function InBodyUsbPanel({
     const t = new Date(result.dr.deviceDateTime).getTime();
     return !isNaN(t) && Math.abs(Date.now() - t) > 5 * 60 * 1000;
   }, [result]);
+
+  // Datos que se enviarían al InBody: solo internalId, sexo, estatura y edad
+  // (nunca el nombre, la identificación ni el correo).
+  const internalId = participant.internalId || "";
+  const idAccepted = MS_ID_PATTERN.test(internalId);
+  const idOverTested = internalId.length > MS_ID_TESTED_MAX;
+  const sentSex = participant.sex === "MASCULINO" ? "M" : "F";
+  const sentHeightCm = Math.round(participant.heightCm);
+  const sentAge = fullYears(participant.birthDate);
+  const heightHasDecimals = !Number.isInteger(participant.heightCm);
 
   if (!serialSupported) {
     return (
@@ -234,10 +327,54 @@ export function InBodyUsbPanel({
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
+        {/* Datos que se enviarán al InBody */}
+        <div className="rounded-md border bg-muted/30 px-3 py-2.5 space-y-1.5">
+          <div className="text-xs font-medium text-muted-foreground">
+            Se enviará al InBody
+          </div>
+          <div className="text-sm grid grid-cols-2 sm:grid-cols-4 gap-x-4 gap-y-1">
+            <div>ID: <strong>{internalId}</strong></div>
+            <div>Sexo: {sentSex}</div>
+            <div>
+              Estatura: {participant.heightCm} cm
+              {heightHasDecimals ? ` (se envía redondeada: ${sentHeightCm} cm)` : ""}
+            </div>
+            <div>Edad: {sentAge} años</div>
+          </div>
+          <div className="text-xs text-muted-foreground">
+            No se envía el nombre ni ningún otro dato de la ficha.
+          </div>
+        </div>
+        {!idAccepted && (
+          <div className="flex items-center gap-2 text-sm text-destructive">
+            <AlertTriangle className="w-4 h-4" />
+            El ID de la ficha tiene caracteres que el InBody no acepta; use Solo
+            leer o corrija el ID.
+          </div>
+        )}
+        {idAccepted && idOverTested && (
+          <div className="text-xs text-muted-foreground">
+            ID de más de {MS_ID_TESTED_MAX} caracteres: no probado aún en el equipo.
+          </div>
+        )}
+
         {/* Controles */}
         <div className="flex flex-wrap items-center gap-2">
           <Button
             type="button"
+            onClick={() => run("send")}
+            disabled={busy !== null || !idAccepted}
+          >
+            {busy === "send" ? (
+              <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+            ) : (
+              <Send className="w-4 h-4 mr-2" />
+            )}
+            {busy === "send" ? "En proceso…" : "Enviar datos y medir"}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
             onClick={() => run("fresh")}
             disabled={busy !== null}
           >
@@ -246,7 +383,7 @@ export function InBodyUsbPanel({
             ) : (
               <Usb className="w-4 h-4 mr-2" />
             )}
-            {busy === "fresh" ? "Conectando…" : "Conectar con el InBody"}
+            {busy === "fresh" ? "Conectando…" : "Solo leer (datos tecleados en el InBody)"}
           </Button>
           <Button
             type="button"
@@ -266,6 +403,13 @@ export function InBodyUsbPanel({
               <X className="w-4 h-4 mr-2" /> Cancelar
             </Button>
           )}
+        </div>
+
+        {/* Ayuda */}
+        <div className="text-xs text-muted-foreground">
+          Enviar datos y medir: conecte antes de que la persona se suba. CEDERSA
+          envía ID, sexo, estatura y edad; no hace falta teclear nada en el
+          InBody.
         </div>
 
         {/* Estado en vivo */}

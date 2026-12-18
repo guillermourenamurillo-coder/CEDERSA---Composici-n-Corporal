@@ -673,6 +673,7 @@ function NuevaEvaluacionInner() {
             {dataOrigin === "USB" && participant && (
               <InBodyUsbPanel
                 participant={{
+                  internalId: participant.internalId,
                   heightCm: participant.heightCm,
                   sex: participant.sex,
                   birthDate: participant.birthDate,

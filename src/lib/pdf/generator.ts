@@ -26,6 +26,12 @@ function fmt(n: number | null | undefined, suffix = ""): string {
   return `${n.toFixed(1)}${suffix}`;
 }
 
+// Formato entero, sin decimales (p. ej. metabolismo basal: "1311").
+function fmtInt(n: number | null | undefined, suffix = ""): string {
+  if (n === null || n === undefined || Number.isNaN(n)) return "—";
+  return `${Math.round(n)}${suffix}`;
+}
+
 function fmtDate(d: Date | string): string {
   const date = typeof d === "string" ? new Date(d) : d;
   return date.toLocaleDateString("es-CR", {
@@ -218,8 +224,14 @@ export function generateMeasurementPdf(measurement: MeasurementWithRelations): B
   y += 14;
   // Bloque decodificado del InBody 230 (solo lo entrega la lectura por USB).
   const decoded = decodeInBodyRaw(measurement.inbodyRawJson);
-  const inbodyRows: [string, string][] = [
-    ["Masa muscular (kg)", fmt(measurement.inbodyMuscleMass)],
+  const inbodyRows: [string, string][] = [];
+  // Sin decoded (otros orígenes) la masa muscular se reporta del campo manual;
+  // con decoded (origen USB) la fila repetiría "Masa muscular esquelética (kg)",
+  // que ya viene en el bloque decodificado, así que se omite.
+  if (!decoded) {
+    inbodyRows.push(["Masa muscular (kg)", fmt(measurement.inbodyMuscleMass)]);
+  }
+  inbodyRows.push(
     ["Masa grasa (kg)", fmt(measurement.inbodyFatMass)],
     ["% de grasa", fmt(measurement.inbodyFatPercent, " %")],
     [
@@ -227,15 +239,16 @@ export function generateMeasurementPdf(measurement: MeasurementWithRelations): B
       measurement.inbodyVisceralFat != null
         ? fmt(measurement.inbodyVisceralFat)
         : decoded
-          ? "No disponible por USB (copiar de la pantalla del InBody)"
+          ? "No registrada: el InBody 230 no la envía por USB. Debe anotarse a mano desde la pantalla del equipo."
           : "—",
     ],
     ["Agua corporal total (L)", fmt(measurement.inbodyTBW)],
     ["Agua extracelular (L)", fmt(measurement.inbodyECW)],
-    ["Agua intracelular (L)", fmt(measurement.inbodyICW)],
-  ];
+    ["Agua intracelular (L)", fmt(measurement.inbodyICW)]
+  );
   if (decoded) {
-    const extra: [string, number | null | undefined][] = [
+    // Tercer elemento de la tupla: true → valor entero (metabolismo basal, kcal).
+    const extra: [string, number | null | undefined, boolean?][] = [
       ["Masa libre de grasa (kg)", decoded.ffmKg],
       ["Masa magra blanda (kg)", decoded.softLeanMassKg],
       ["Proteína (kg)", decoded.proteinKg],
@@ -243,15 +256,15 @@ export function generateMeasurementPdf(measurement: MeasurementWithRelations): B
       ["Masa muscular esquelética (kg)", decoded.smmKg],
       ["IMC según el equipo", decoded.bmi],
       ["Índice cintura-cadera", decoded.whr],
-      ["Metabolismo basal (kcal)", decoded.bmrKcal],
+      ["Metabolismo basal (kcal)", decoded.bmrKcal, true],
       ["Peso objetivo (kg)", decoded.targetWeightKg],
       ["Control de peso (kg)", decoded.weightControlKg],
       ["Control de grasa (kg)", decoded.fatControlKg],
       ["Control de músculo (kg)", decoded.muscleControlKg],
     ];
-    for (const [label, v] of extra) {
+    for (const [label, v, asInt] of extra) {
       if (v === null || v === undefined || !Number.isFinite(v)) continue;
-      inbodyRows.push([label, fmt(v)]);
+      inbodyRows.push([label, asInt ? fmtInt(v) : fmt(v)]);
     }
   }
   autoTable(doc, {
@@ -279,7 +292,7 @@ export function generateMeasurementPdf(measurement: MeasurementWithRelations): B
         [
           "Segmento",
           "Masa magra (kg)",
-          "Masa magra (%)",
+          "Masa magra (% de lo esperado)",
           "Masa grasa (kg)",
           "Masa grasa (%)",
           "Z 20 kHz (ohm)",
@@ -294,7 +307,15 @@ export function generateMeasurementPdf(measurement: MeasurementWithRelations): B
       pageBreak: "avoid",
       rowPageBreak: "avoid",
     });
-    y = (doc as any).lastAutoTable.finalY + 6;
+    y = (doc as any).lastAutoTable.finalY + 5;
+    // Nota en gris pequeño bajo la tabla: explica el "% de lo esperado".
+    doc.setFontSize(7.5);
+    doc.setTextColor(120);
+    const expectedNote =
+      "% de lo esperado: comparación del InBody con el valor de referencia para la estatura y el peso de la persona (100 % = lo esperado).";
+    const expectedWrap = doc.splitTextToSize(expectedNote, pageWidth - margin * 2);
+    doc.text(expectedWrap, margin, y);
+    y += expectedWrap.length * 9 + 4;
   }
   doc.setFontSize(8);
   doc.setTextColor(120);

@@ -703,7 +703,16 @@ function NuevaEvaluacionInner() {
                 <NumField label="Masa muscular (kg)" value={bia.inbodyMuscleMass} onChange={(v) => setBia({ ...bia, inbodyMuscleMass: v })} />
                 <NumField label="Masa grasa (kg)" value={bia.inbodyFatMass} onChange={(v) => setBia({ ...bia, inbodyFatMass: v })} />
                 <NumField label="% Grasa" value={bia.inbodyFatPercent} onChange={(v) => setBia({ ...bia, inbodyFatPercent: v })} />
-                <NumField label="Grasa visceral" value={bia.inbodyVisceralFat} onChange={(v) => setBia({ ...bia, inbodyVisceralFat: v })} />
+                <NumField
+                  label="Grasa visceral"
+                  value={bia.inbodyVisceralFat}
+                  onChange={(v) => setBia({ ...bia, inbodyVisceralFat: v })}
+                  hint={
+                    dataOrigin === "USB"
+                      ? "No llega por USB: anótela desde la pantalla del InBody al terminar la medición (la pantalla cambia rápido)."
+                      : undefined
+                  }
+                />
                 <NumField label="Agua total (L)" value={bia.inbodyTBW} onChange={(v) => setBia({ ...bia, inbodyTBW: v })} />
                 <NumField label="Agua extracel. (L)" value={bia.inbodyECW} onChange={(v) => setBia({ ...bia, inbodyECW: v })} />
                 <NumField label="Agua intracel. (L)" value={bia.inbodyICW} onChange={(v) => setBia({ ...bia, inbodyICW: v })} />
@@ -932,11 +941,13 @@ function NumField({
   value,
   onChange,
   placeholder,
+  hint,
 }: {
   label: string;
   value: string;
   onChange: (v: string) => void;
   placeholder?: string;
+  hint?: string;
 }) {
   return (
     <div className="space-y-1">
@@ -948,6 +959,7 @@ function NumField({
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
       />
+      {hint && <p className="text-[11px] leading-snug text-muted-foreground">{hint}</p>}
     </div>
   );
 }

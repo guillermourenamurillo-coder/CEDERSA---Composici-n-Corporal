@@ -2,9 +2,10 @@ import { NextRequest } from "next/server";
 import { getAppSession, unauthorizedResponse, logAction } from "@/lib/permissions";
 import { CONSENT_VERSION } from "@/lib/consent";
 import {
+  effectiveResearchConsent,
   getMyConsentState,
   hasCurrentServiceConsent,
-  latestUserConsent,
+  linkedParticipant,
   recordConsent,
   syncLinkedParticipantConsent,
 } from "@/lib/consent-server";
@@ -88,15 +89,24 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  // INVESTIGACION: registrar solo si cambia el estado vigente (o no hay).
+  // INVESTIGACION: comparar contra el estado EFECTIVO (el registro más
+  // reciente de la cuenta o de su ficha vinculada, o el consentimiento de
+  // papel registrado en la ficha). Solo se crea registro cuando la decisión
+  // recibida realmente cambia ese estado: así, una ficha con consentimiento
+  // firmado en papel no se pierde por un diálogo que nadie tocó.
   if (researchConsent !== undefined) {
-    const latest = await latestUserConsent(user.id, "INVESTIGACION");
-    if (!latest || latest.granted !== researchConsent) {
+    const participant = await linkedParticipant(user.id);
+    const effective = await effectiveResearchConsent(user.id, participant);
+    if (!effective || effective.granted !== researchConsent) {
       await recordConsent({
         kind: "INVESTIGACION",
         granted: researchConsent,
         method: "ELECTRONICO",
         userId: user.id,
+        // Si hay ficha vinculada, el registro también la referencia: así pasa
+        // a ser el registro vigente de la ficha (y "registrado por" muestra
+        // el nombre de la cuenta).
+        participantId: participant?.id ?? null,
       });
       await logAction(
         user.id,

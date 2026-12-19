@@ -103,7 +103,16 @@ interface MyConsentState {
   textVersion: string;
   needsServiceConsent: boolean;
   service: { granted: boolean; textVersion: string; method: string; createdAt: string } | null;
-  research: { granted: boolean; textVersion: string; method: string; createdAt: string } | null;
+  // Estado EFECTIVO de investigación: cuenta + ficha vinculada.
+  research:
+    | {
+        granted: boolean;
+        textVersion: string;
+        method: string;
+        createdAt: string | null;
+        source?: "FICHA";
+      }
+    | null;
   participantId: string | null;
 }
 
@@ -180,11 +189,18 @@ function MyConsentCard() {
                     : "Retirado"
                   : "Sin registro"}
               </Badge>
-              {research && (
-                <span className="text-xs text-muted-foreground">
-                  Registrado el {fmtDate(research.createdAt)} · texto v{research.textVersion}
-                </span>
-              )}
+              {research &&
+                (research.source === "FICHA" || !research.createdAt ? (
+                  // Consentimiento heredado de la ficha (formulario en papel
+                  // anterior al historial): otorgado, sin fecha registrada.
+                  <span className="text-xs text-muted-foreground">
+                    Registrado en su ficha (formulario en papel)
+                  </span>
+                ) : (
+                  <span className="text-xs text-muted-foreground">
+                    Registrado el {fmtDate(research.createdAt)} · texto v{research.textVersion}
+                  </span>
+                ))}
               <ConsentTextDialog kind="INVESTIGACION" />
             </div>
 

@@ -8,10 +8,10 @@ import {
   logAction,
   canViewParticipant,
 } from "@/lib/permissions";
-import { recordConsent, applyAccountResearchConsentOnLink } from "@/lib/consent-server";
+import { recordConsent, applyAccountResearchConsentOnLink, effectiveParticipantConsent } from "@/lib/consent-server";
 
 // GET /api/participants/[id] — ficha completa del participante.
-// ADMIN, EVALUADOR e INVESTIGADOR: acceso a cualquier ficha.
+// Solo ADMIN y EVALUADOR (INVESTIGADOR: rol de datos anónimos, sin fichas).
 // USUARIO: solo su propia ficha (vinculada explícitamente por linkedUserId).
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const user = await getAppSession();
@@ -32,12 +32,12 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
 }
 
 // PUT /api/participants/[id] — actualizar participante.
-// ADMIN, EVALUADOR e INVESTIGADOR pueden editar.
+// Solo ADMIN y EVALUADOR pueden editar (INVESTIGADOR: datos anónimos).
 // USUARIO: prohibido.
 export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const user = await getAppSession();
   if (!user) return unauthorizedResponse();
-  if (user.role === "USUARIO") return forbiddenResponse();
+  if (user.role !== "ADMIN" && user.role !== "EVALUADOR") return forbiddenResponse();
   const { id } = await params;
   const body = await req.json();
   const existing = await db.participant.findUnique({ where: { id } });
@@ -47,6 +47,15 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
   // este guardado cambia la casilla de consentimiento de investigación).
   const consentFormRef =
     typeof body.consentFormRef === "string" ? body.consentFormRef.trim() : "";
+  // Referencia opcional del formulario de consentimiento de SERVICIO firmado
+  // en papel (folio o número).
+  const serviceConsentRef =
+    typeof body.serviceConsentRef === "string" ? body.serviceConsentRef.trim() : "";
+  // Estado efectivo de SERVICIO de la ficha ANTES del guardado (ficha +
+  // cuenta vinculada): es el que decide si la casilla de papel cambia el
+  // estado y hay que registrar un nuevo ConsentRecord.
+  const serviceBefore = await effectiveParticipantConsent(existing, "SERVICIO");
+  const serviceGrantedBefore = serviceBefore?.granted ?? false;
 
   // Email: validar unicidad si cambia
   const newEmail =
@@ -141,6 +150,34 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
       "CONSENT",
       `Consentimiento INVESTIGACION ${
         body.consentDataUse ? "otorgado" : "retirado"
+      } en la ficha ${updated.internalId} (papel)`
+    );
+  }
+
+  // Consentimiento de SERVICIO firmado en papel (Ley 8968): igual que el de
+  // investigación, al marcar o desmarcar la casilla se crea un
+  // ConsentRecord PAPEL (append-only; nunca se edita ni borra el registro
+  // anterior). Si la casilla no cambia, no se registra nada. Se compara con
+  // el estado EFECTIVO (ficha + cuenta vinculada): desmarcar la casilla de
+  // una ficha cuyo consentimiento venía de la cuenta electrónica registra
+  // el retiro en papel, que pasa a ser el más reciente.
+  const serviceChanged =
+    body.serviceConsentPaper !== undefined &&
+    !!body.serviceConsentPaper !== serviceGrantedBefore;
+  if (serviceChanged) {
+    await recordConsent({
+      kind: "SERVICIO",
+      granted: !!body.serviceConsentPaper,
+      method: "PAPEL",
+      participantId: id,
+      recordedById: user.id,
+      notes: serviceConsentRef || null,
+    });
+    await logAction(
+      user.id,
+      "CONSENT",
+      `Consentimiento SERVICIO ${
+        body.serviceConsentPaper ? "otorgado" : "retirado"
       } en la ficha ${updated.internalId} (papel)`
     );
   }

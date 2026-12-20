@@ -3,12 +3,14 @@ import { getAppSession, unauthorizedResponse, forbiddenResponse } from "@/lib/pe
 import { ageAt, appTodayStartUtc, appMonthStartUtc } from "@/lib/age";
 
 // GET /api/dashboard/stats — resumen administrativo de CEDERSA.
-// ADMIN, EVALUADOR e INVESTIGADOR ven estadísticas agregadas.
+// Solo ADMIN y EVALUADOR: además de agregados, incluye las últimas
+// evaluaciones con nombre y código interno de la persona evaluada, un dato
+// personal que el rol INVESTIGADOR (datos anónimos) no puede ver.
 // USUARIO: 403 (no tiene acceso a estadísticas del centro).
 export async function GET() {
   const user = await getAppSession();
   if (!user) return unauthorizedResponse();
-  if (user.role === "USUARIO") return forbiddenResponse();
+  if (user.role !== "ADMIN" && user.role !== "EVALUADOR") return forbiddenResponse();
 
   // "Hoy" y "este mes" en la zona institucional (America/Costa_Rica): el
   // servidor de producción corre en UTC y sin esto las evaluaciones de

@@ -6,16 +6,19 @@ import {
   unauthorizedResponse,
   logAction,
 } from "@/lib/permissions";
-import { recordConsent, applyAccountResearchConsentOnLink } from "@/lib/consent-server";
+import { recordConsent, applyAccountResearchConsentOnLink, effectiveConsentStatesForParticipants } from "@/lib/consent-server";
 
 // GET /api/participants — lista de participantes.
-// ADMIN, EVALUADOR e INVESTIGADOR ven todos. USUARIO no tiene acceso (usa /api/me/participant).
+// Solo ADMIN y EVALUADOR. INVESTIGADOR es un rol de datos anónimos (Ley 8968):
+// sin fichas, sin nombres, sin identificadores personales.
+// USUARIO no tiene acceso (usa /api/me/participant).
 // Incluye el último registro de INVESTIGACIÓN de cada ficha (estado vigente
-// con fecha, método y quién lo registró) para mostrarlo en la ficha.
+// con fecha, método y quién lo registró) y el estado efectivo de SERVICIO e
+// INVESTIGACIÓN (ficha + cuenta vinculada) para mostrarlo en la ficha.
 export async function GET() {
   const user = await getAppSession();
   if (!user) return unauthorizedResponse();
-  if (user.role === "USUARIO") return forbiddenResponse();
+  if (user.role !== "ADMIN" && user.role !== "EVALUADOR") return forbiddenResponse();
   const participants = await db.participant.findMany({
     orderBy: { createdAt: "desc" },
     include: {
@@ -31,15 +34,23 @@ export async function GET() {
       },
     },
   });
-  return Response.json(participants);
+  // Estados efectivos (SERVICIO e INVESTIGACIÓN) de cada ficha, incluyendo
+  // el consentimiento electrónico de la cuenta vinculada.
+  const states = await effectiveConsentStatesForParticipants(participants);
+  return Response.json(
+    participants.map((p) => ({
+      ...p,
+      consentState: states.get(p.id) ?? { servicio: null, investigacion: null },
+    }))
+  );
 }
 
 // POST /api/participants — crear participante.
-// ADMIN, EVALUADOR e INVESTIGADOR pueden crear.
+// Solo ADMIN y EVALUADOR pueden crear (INVESTIGADOR: datos anónimos, sin fichas).
 export async function POST(req: NextRequest) {
   const user = await getAppSession();
   if (!user) return unauthorizedResponse();
-  if (user.role === "USUARIO") return forbiddenResponse();
+  if (user.role !== "ADMIN" && user.role !== "EVALUADOR") return forbiddenResponse();
   const body = await req.json();
   const required = ["fullName", "sex", "birthDate", "heightCm"];
   for (const f of required) {
@@ -63,6 +74,10 @@ export async function POST(req: NextRequest) {
   // registrar el consentimiento de investigación).
   const consentFormRef =
     typeof body.consentFormRef === "string" ? body.consentFormRef.trim() : "";
+  // Referencia opcional del formulario de consentimiento de SERVICIO firmado
+  // en papel (folio o número).
+  const serviceConsentRef =
+    typeof body.serviceConsentRef === "string" ? body.serviceConsentRef.trim() : "";
   // linkedUserId: vínculo explícito elegido por el personal en el formulario.
   // Sin auto-vinculación por correo (privacidad): el email es solo dato de contacto.
   let linkedUserId: string | null = null;
@@ -127,6 +142,25 @@ export async function POST(req: NextRequest) {
     });
   } else if (linkedUserId) {
     await applyAccountResearchConsentOnLink(linkedUserId, created.id);
+  }
+
+  // Consentimiento de SERVICIO firmado en papel: si la ficha nace con la
+  // casilla marcada, se registra el formulario (método PAPEL, con la
+  // referencia del formulario como nota). El historial es append-only.
+  if (body.serviceConsentPaper === true) {
+    await recordConsent({
+      kind: "SERVICIO",
+      granted: true,
+      method: "PAPEL",
+      participantId: created.id,
+      recordedById: user.id,
+      notes: serviceConsentRef || null,
+    });
+    await logAction(
+      user.id,
+      "CONSENT",
+      `Consentimiento SERVICIO otorgado en la ficha ${created.internalId} (papel)`
+    );
   }
 
   await logAction(

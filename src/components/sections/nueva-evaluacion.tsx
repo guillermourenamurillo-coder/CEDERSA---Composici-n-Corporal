@@ -66,6 +66,11 @@ interface Participant {
   heightCm: number;
   populationCategory: string | null;
   isAthlete: boolean;
+  // Estado efectivo de consentimientos de la ficha (ficha + cuenta vinculada).
+  consentState?: {
+    servicio: { granted: boolean } | null;
+    investigacion: { granted: boolean } | null;
+  } | null;
 }
 
 interface Device {
@@ -136,9 +141,11 @@ export function NuevaEvaluacionSection() {
   const { data: session } = useSession();
   const role = (session?.user as any)?.role as string | undefined;
 
-  // Guardia de rol: solo ADMIN, EVALUADOR e INVESTIGADOR pueden registrar evaluaciones.
-  if (role && !["ADMIN", "EVALUADOR", "INVESTIGADOR"].includes(role)) {
-    return <AccessRestricted required={["ADMIN", "EVALUADOR", "INVESTIGADOR"]} />;
+  // Guardia de rol: solo ADMIN y EVALUADOR registran evaluaciones.
+  // INVESTIGADOR es un rol de datos anónimos y no accede a fichas ni
+  // evaluaciones identificables.
+  if (role && !["ADMIN", "EVALUADOR"].includes(role)) {
+    return <AccessRestricted required={["ADMIN", "EVALUADOR"]} />;
   }
 
   return <NuevaEvaluacionInner />;
@@ -232,6 +239,12 @@ function NuevaEvaluacionInner() {
     () => participantsArr.find((p) => p.id === participantId) || null,
     [participantsArr, participantId]
   );
+
+  // Aviso (NO bloqueo) si la ficha elegida no tiene consentimiento de
+  // servicio vigente (ficha en papel o cuenta vinculada, Ley 8968). El
+  // guardado sigue siendo posible: el personal verifica el caso.
+  const serviceConsentMissing =
+    !!participant && !(participant.consentState?.servicio?.granted ?? false);
 
   useEffect(() => {
     if (participantId) selectParticipant(participantId);
@@ -577,6 +590,19 @@ function NuevaEvaluacionInner() {
                 <Info2 label="Altura" value={`${participant.heightCm} cm`} />
                 <Info2 label="Categoría" value={(participant.populationCategory || "—").replace("_", " ")} />
               </div>
+            )}
+            {serviceConsentMissing && (
+              <Alert className="mt-4 border-amber-500/40 bg-amber-500/5">
+                <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+                <AlertTitle>Sin consentimiento de servicio vigente</AlertTitle>
+                <AlertDescription className="text-xs leading-relaxed">
+                  Esta ficha no tiene registrado el consentimiento de servicio
+                  (papel o electrónico de la cuenta vinculada). Verifique que la
+                  persona firmó el formulario en papel y regístrelo en
+                  Participantes. La evaluación se puede guardar de todos modos;
+                  este aviso no bloquea el guardado.
+                </AlertDescription>
+              </Alert>
             )}
           </CardContent>
         </Card>
@@ -1014,6 +1040,17 @@ function NuevaEvaluacionInner() {
                 y condiciones de medición. No constituyen por sí solos un diagnóstico médico.
               </AlertDescription>
             </Alert>
+            {serviceConsentMissing && (
+              <Alert className="border-amber-500/40 bg-amber-500/5">
+                <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+                <AlertTitle>Recordatorio antes de guardar</AlertTitle>
+                <AlertDescription className="text-xs leading-relaxed">
+                  La ficha de {participant?.fullName} sigue sin consentimiento de servicio
+                  vigente. El guardado NO está bloqueado; verifique el formulario en papel y
+                  regístrelo en Participantes cuando pueda.
+                </AlertDescription>
+              </Alert>
+            )}
           </CardContent>
         </Card>
       )}

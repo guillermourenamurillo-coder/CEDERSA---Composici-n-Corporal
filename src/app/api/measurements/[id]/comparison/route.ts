@@ -9,10 +9,12 @@ import {
 } from "@/lib/permissions";
 
 // Devuelve la medición actual, la anterior y los deltas.
+// Solo ADMIN y EVALUADOR (INVESTIGADOR: 403, rol de datos anónimos).
 // USUARIO: solo de sus propias mediciones.
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const user = await getAppSession();
   if (!user) return unauthorizedResponse();
+  if (user.role === "INVESTIGADOR") return forbiddenResponse();
   const { id } = await params;
   const current = await db.measurement.findUnique({
     where: { id },

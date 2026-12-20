@@ -17,7 +17,9 @@ import { generateMeasurementPdf } from "@/lib/pdf/generator";
 // sin escribirlo a disco. El navegador lo descarga o abre en nueva pestaña.
 //
 // Permisos:
-// - ADMIN, EVALUADOR, INVESTIGADOR: cualquier medición.
+// - ADMIN y EVALUADOR: cualquier medición.
+// - INVESTIGADOR: 403 (rol de datos anónimos; el reporte lleva nombre y
+//   identificación de la persona evaluada).
 // - USUARIO: solo sus propias mediciones (vinculadas).
 export async function POST(
   _req: NextRequest,
@@ -25,6 +27,7 @@ export async function POST(
 ) {
   const user = await getAppSession();
   if (!user) return unauthorizedResponse();
+  if (user.role === "INVESTIGADOR") return forbiddenResponse();
   const { measurementId } = await params;
   const measurement = await db.measurement.findUnique({
     where: { id: measurementId },

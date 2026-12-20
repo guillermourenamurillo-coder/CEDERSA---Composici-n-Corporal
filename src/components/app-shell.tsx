@@ -64,18 +64,25 @@ interface NavItem {
   roles?: string[];
 }
 
+// INVESTIGADOR = rol de SOLO DATOS ANÓNIMOS: ve únicamente Investigación
+// (dataset seudonimizado), Ecuaciones BIA y Dispositivos, estos dos últimos
+// en solo lectura. No ve Dashboard, Participantes, Nueva Evaluación,
+// Evolución ni Reportes: esas secciones muestran nombres y fichas, y el
+// servidor además les responde 403 en sus APIs.
 const NAV_ITEMS: NavItem[] = [
   // Secciones exclusivas de USUARIO (persona evaluada)
   { id: "mi-evolucion", label: "Mi evolución", icon: TrendingUp, roles: ["USUARIO"] },
   // Secciones de personal del centro (no USUARIO)
-  { id: "dashboard", label: "Dashboard", icon: LayoutDashboard, roles: ["ADMIN", "EVALUADOR", "INVESTIGADOR"] },
-  { id: "participantes", label: "Participantes", icon: Users, roles: ["ADMIN", "EVALUADOR", "INVESTIGADOR"] },
-  { id: "nueva-evaluacion", label: "Nueva Evaluación", icon: ClipboardPlus, roles: ["ADMIN", "EVALUADOR", "INVESTIGADOR"] },
-  { id: "evolucion", label: "Evolución", icon: TrendingUp, roles: ["ADMIN", "EVALUADOR", "INVESTIGADOR"] },
+  { id: "dashboard", label: "Dashboard", icon: LayoutDashboard, roles: ["ADMIN", "EVALUADOR"] },
+  { id: "participantes", label: "Participantes", icon: Users, roles: ["ADMIN", "EVALUADOR"] },
+  { id: "nueva-evaluacion", label: "Nueva Evaluación", icon: ClipboardPlus, roles: ["ADMIN", "EVALUADOR"] },
+  { id: "evolucion", label: "Evolución", icon: TrendingUp, roles: ["ADMIN", "EVALUADOR"] },
+  // INVESTIGADOR: catálogos en SOLO LECTURA (la interfaz no ofrece crear ni
+  // editar; el servidor además rechaza esas escrituras con 403).
   { id: "ecuaciones", label: "Ecuaciones BIA", icon: Calculator, roles: ["ADMIN", "EVALUADOR", "INVESTIGADOR"] },
   { id: "dispositivos", label: "Dispositivos", icon: Cpu, roles: ["ADMIN", "EVALUADOR", "INVESTIGADOR"] },
   { id: "investigacion", label: "Investigación", icon: FlaskConical, roles: ["ADMIN", "INVESTIGADOR"] },
-  { id: "reportes", label: "Reportes", icon: FileText, roles: ["ADMIN", "EVALUADOR", "INVESTIGADOR"] },
+  { id: "reportes", label: "Reportes", icon: FileText, roles: ["ADMIN", "EVALUADOR"] },
   { id: "ajustes", label: "Ajustes / Usuarios", icon: Settings, roles: ["ADMIN"] },
 ];
 

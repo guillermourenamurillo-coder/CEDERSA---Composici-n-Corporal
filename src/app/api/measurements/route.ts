@@ -9,7 +9,9 @@ import { parseMeasurementBody } from "@/lib/measurements/validate";
 export async function GET(req: NextRequest) {
   const user = await getAppSession();
   if (!user) return unauthorizedResponse();
-  if (user.role === "USUARIO") return forbiddenResponse();
+  // Solo ADMIN y EVALUADOR: el listado muestra nombres y fichas. INVESTIGADOR
+  // es un rol de datos anónimos y no puede listar mediciones.
+  if (user.role !== "ADMIN" && user.role !== "EVALUADOR") return forbiddenResponse();
   const url = new URL(req.url);
   const participantId = url.searchParams.get("participantId");
   const where: any = {};
@@ -50,8 +52,9 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   const user = await getAppSession();
   if (!user) return unauthorizedResponse();
-  // ADMIN, EVALUADOR e INVESTIGADOR pueden registrar mediciones. USUARIO no.
-  if (user.role === "USUARIO") return forbiddenResponse();
+  // Solo ADMIN y EVALUADOR registran mediciones. USUARIO no (autogestión
+  // solo lectura) e INVESTIGADOR tampoco (rol de datos anónimos).
+  if (user.role !== "ADMIN" && user.role !== "EVALUADOR") return forbiddenResponse();
   const body = await req.json();
   if (!body.participantId || !body.deviceId) {
     return Response.json({ error: "participantId y deviceId son requeridos" }, { status: 400 });

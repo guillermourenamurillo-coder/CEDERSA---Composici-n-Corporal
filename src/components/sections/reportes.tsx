@@ -48,9 +48,10 @@ export function ReportesSection() {
   const { data: session } = useSession();
   const role = (session?.user as any)?.role as string | undefined;
 
-  // Reportes disponible para ADMIN, EVALUADOR, INVESTIGADOR.
-  if (role && !["ADMIN", "EVALUADOR", "INVESTIGADOR"].includes(role)) {
-    return <AccessRestricted required={["ADMIN", "EVALUADOR", "INVESTIGADOR"]} />;
+  // Reportes solo para ADMIN y EVALUADOR (los reportes identifican a la
+  // persona evaluada; INVESTIGADOR es un rol de datos anónimos).
+  if (role && !["ADMIN", "EVALUADOR"].includes(role)) {
+    return <AccessRestricted required={["ADMIN", "EVALUADOR"]} />;
   }
 
   return <ReportesInner />;

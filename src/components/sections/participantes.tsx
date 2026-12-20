@@ -54,14 +54,35 @@ interface Participant {
   sex: string;
   birthDate: string;
   heightCm: number;
+  physicalActivity: string | null;
   populationCategory: string | null;
   isAthlete: boolean;
+  sport: string | null;
+  observations: string | null;
   consentDataUse: boolean;
   linkedUserId: string | null;
   createdAt: string;
   _count?: { measurements: number };
   // Último registro de consentimiento de investigación (estado vigente).
   consentRecords?: ConsentRecordLite[];
+  // Estado EFECTIVO de SERVICIO e INVESTIGACIÓN de la ficha (ficha + cuenta
+  // vinculada), calculado por el servidor para mostrarlo en la ficha.
+  consentState?: ParticipantConsentState | null;
+}
+
+interface ConsentState {
+  granted: boolean;
+  textVersion: string;
+  method: string;
+  createdAt: string | null;
+  source?: "FICHA";
+  notes?: string | null;
+  byName?: string | null;
+}
+
+interface ParticipantConsentState {
+  servicio: ConsentState | null;
+  investigacion: ConsentState | null;
 }
 
 interface ConsentRecordLite {
@@ -90,10 +111,53 @@ function age(birthDate: string) {
   return ageAt(birthDate, new Date());
 }
 
-// Quién registró el consentimiento vigente: personal (PAPEL) o la propia
-// cuenta vinculada (ELECTRONICO).
-function consentRegistrar(r: ConsentRecordLite): string {
-  return r.recordedBy?.name || r.user?.name || "—";
+// Estado vigente de un consentimiento de la ficha (Ley 8968): otorgado o
+// retirado, método (papel/electrónico), fecha en hora CR, referencia del
+// formulario y quién lo registró. "FICHA" = papel previo al historial
+// electrónico (consentDataUse), sin registro propio.
+function ConsentStateInfo({
+  title,
+  state,
+}: {
+  title: string;
+  state: ConsentState | null | undefined;
+}) {
+  return (
+    <div className="text-xs text-muted-foreground bg-muted border border-border rounded-md px-3 py-2 leading-relaxed">
+      {title}: {""}
+      {!state ? (
+        <>
+          <span className="font-medium text-foreground">sin registros</span>. La
+          casilla marca el estado inicial y, si se marca, se registra el
+          formulario en papel.
+        </>
+      ) : state.source === "FICHA" ? (
+        <>
+          <span className="font-medium text-foreground">otorgado</span> · papel
+          registrado antes del historial electrónico (consta en la ficha).
+        </>
+      ) : (
+        <>
+          <span
+            className={`
+              font-medium ${state.granted ? "text-foreground" : "text-cedersa-red"}
+            `}
+          >
+            {state.granted ? "otorgado" : "retirado"}
+          </span>
+          {state.createdAt && <> el {fmtDate(state.createdAt)}</>}
+          {" "}· método {state.method === "PAPEL" ? "papel" : "electrónico"}
+          {state.byName && (
+            <>
+              {" "}· {state.method === "PAPEL" ? "registrado por" : "otorgado por"}{" "}
+              {state.byName}
+            </>
+          )}
+          {state.notes && <> · referencia: {state.notes}</>}
+        </>
+      )}
+    </div>
+  );
 }
 
 export function ParticipantesSection() {
@@ -107,10 +171,10 @@ export function ParticipantesSection() {
   const [formSeq, setFormSeq] = useState(0);
   const { startEvaluationFor, viewEvolutionFor } = useAppStore();
 
-  // Estado vigente del consentimiento de investigación de la ficha editada
-  // (el primer elemento de consentRecords, ya viene ordenado por fecha desc).
-  const vigenteConsent = editing?.consentRecords?.[0] ?? null;
-  // Personal que registrará el formulario en papel si cambia la casilla.
+  // Estado vigente de los consentimientos de la ficha editada (ficha +
+  // cuenta vinculada), calculado por el servidor en el listado.
+  const consentState = editing?.consentState ?? null;
+  // Personal que registrará los formularios en papel si cambian las casillas.
   const whoRegisters = (session?.user as any)?.name || "el personal que guarda";
 
   const { data, isLoading } = useQuery<Participant[]>({
@@ -166,10 +230,12 @@ export function ParticipantesSection() {
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const fd = new FormData(e.currentTarget);
-    const body = Object.fromEntries(fd.entries());
+    const body: Record<string, unknown> = Object.fromEntries(fd.entries());
     body.heightCm = Number(body.heightCm);
     body.isAthlete = body.isAthlete === "on";
     body.consentDataUse = body.consentDataUse === "on";
+    // Casilla de consentimiento de SERVICIO firmado en papel (Ley 8968).
+    body.serviceConsentPaper = body.serviceConsentPaper === "on";
     // Cuenta vinculada: el vínculo solo se guarda al enviar el formulario.
     let linkedUserId: string | null = null;
     if (linkedSel !== NO_LINK) {
@@ -333,6 +399,7 @@ export function ParticipantesSection() {
                   <Checkbox id="isAthlete" name="isAthlete" defaultChecked={editing?.isAthlete} />
                   <Label htmlFor="isAthlete" className="text-sm font-normal cursor-pointer">Es atleta</Label>
                 </div>
+                {/* Consentimiento para investigación (papel en la ficha) */}
                 <div className="flex items-center gap-2 col-span-2">
                   <Checkbox id="consentDataUse" name="consentDataUse" defaultChecked={editing?.consentDataUse} />
                   <Label htmlFor="consentDataUse" className="text-sm font-normal cursor-pointer">
@@ -352,29 +419,47 @@ export function ParticipantesSection() {
                     {whoRegisters}).
                   </p>
                 </div>
-                {/* Estado vigente del consentimiento de investigación (Ley 8968) */}
-                <div className="col-span-2">
-                  {vigenteConsent ? (
-                    <div className="text-xs text-muted-foreground bg-muted border border-border rounded-md px-3 py-2 leading-relaxed">
-                      Consentimiento de investigación: {""}
-                      <span className="font-medium text-foreground">
-                        {vigenteConsent.granted ? "otorgado" : "retirado"}
-                      </span>{" "}
-                      el {fmtDate(vigenteConsent.createdAt)} · método{" "}
-                      {vigenteConsent.method === "PAPEL" ? "papel" : "electrónico"} · registrado
-                      por {consentRegistrar(vigenteConsent)}
-                      {vigenteConsent.notes
-                        ? ` · ${vigenteConsent.notes}`
-                        : ""}
-                    </div>
-                  ) : editing ? (
-                    <div className="text-xs text-muted-foreground bg-muted border border-border rounded-md px-3 py-2">
-                      Consentimiento de investigación: sin registros previos. La
-                      casilla marca el estado inicial y, si está marcada, se
-                      registra el formulario en papel.
-                    </div>
-                  ) : null}
+                {/* Consentimiento de servicio firmado en papel (papel en la
+                    ficha; independiente del de investigación) */}
+                <div className="flex items-center gap-2 col-span-2">
+                  <Checkbox
+                    id="serviceConsentPaper"
+                    name="serviceConsentPaper"
+                    defaultChecked={editing ? (consentState?.servicio?.granted ?? false) : false}
+                  />
+                  <Label htmlFor="serviceConsentPaper" className="text-sm font-normal cursor-pointer">
+                    Consentimiento de servicio firmado en papel
+                  </Label>
                 </div>
+                <div className="col-span-2 space-y-1.5">
+                  <Label htmlFor="serviceConsentRef">Referencia del formulario de servicio</Label>
+                  <Input
+                    id="serviceConsentRef"
+                    name="serviceConsentRef"
+                    placeholder="Folio o número (opcional)"
+                  />
+                  <p className="text-[11px] text-muted-foreground">
+                    Se registra solo si en este guardado cambia la casilla de
+                    servicio (método PAPEL, a cargo de {whoRegisters}). Si el
+                    consentimiento vigente venía de la cuenta vinculada y se
+                    desmarca, se registra el retiro en papel.
+                  </p>
+                </div>
+                {/* Estado vigente de SERVICIO e INVESTIGACIÓN de la ficha,
+                    considerando también el consentimiento electrónico de la
+                    cuenta vinculada (Ley 8968) */}
+                {editing && (
+                  <div className="col-span-2 space-y-1.5">
+                    <ConsentStateInfo
+                      title="Consentimiento de servicio"
+                      state={consentState?.servicio ?? null}
+                    />
+                    <ConsentStateInfo
+                      title="Consentimiento de investigación"
+                      state={consentState?.investigacion ?? null}
+                    />
+                  </div>
+                )}
                 <div className="col-span-2 space-y-1.5 border-t pt-3">
                   <Label htmlFor="linkedUserId">Cuenta vinculada (rol USUARIO)</Label>
                   <Select value={linkedSel} onValueChange={setLinkedSel}>

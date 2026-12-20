@@ -16,6 +16,11 @@ export interface ConsentStateDTO {
   // "FICHA" cuando el estado se hereda del consentDataUse de la ficha
   // vinculada (sin registro propio: no se inventa historial).
   source?: "FICHA";
+  // Referencia del formulario en papel cuando el registro vigente la trae.
+  notes?: string | null;
+  // Quién otorgó/retiró (cuenta vinculada, ELECTRONICO) o registró (personal,
+  // PAPEL) el registro vigente. Solo informativo para la ficha.
+  byName?: string | null;
 }
 
 function toState(r: ConsentRecord): ConsentStateDTO {
@@ -24,6 +29,7 @@ function toState(r: ConsentRecord): ConsentStateDTO {
     textVersion: r.textVersion,
     method: r.method,
     createdAt: r.createdAt.toISOString(),
+    notes: r.notes,
   };
 }
 
@@ -39,8 +45,9 @@ export async function latestUserConsent(
 }
 
 // El más reciente de dos registros (mismo criterio de orden que las
-// consultas: createdAt desc, id desc).
-function newerConsentRecord(a: ConsentRecord, b: ConsentRecord): ConsentRecord {
+// consultas: createdAt desc, id desc). Genérico para conservar subtipos
+// (p. ej. registros con relaciones incluidas).
+function newerConsentRecord<T extends ConsentRecord>(a: T, b: T): T {
   const ta = a.createdAt.getTime();
   const tb = b.createdAt.getTime();
   if (ta !== tb) return ta > tb ? a : b;
@@ -129,6 +136,134 @@ export async function effectiveResearchConsent(
     };
   }
   return null;
+}
+
+// Estado EFECTIVO de un consentimiento para una FICHA: el registro más
+// reciente entre los registros de la propia ficha (participantId, papel) y
+// los de la cuenta vinculada (userId, electrónico). Es la misma lógica de
+// efectivo que usa la cuenta para investigación, pero vista desde la ficha.
+// Si no hay ningún registro y kind es INVESTIGACION, la ficha con
+// consentDataUse=true cuenta como otorgado (papel previo al historial
+// electrónico, sin inventar registro histórico).
+export async function effectiveParticipantConsent(
+  participant: { id: string; linkedUserId: string | null; consentDataUse: boolean },
+  kind: ConsentKind
+): Promise<ConsentStateDTO | null> {
+  const [pRecord, uRecord] = await Promise.all([
+    latestParticipantConsent(participant.id, kind),
+    participant.linkedUserId
+      ? latestUserConsent(participant.linkedUserId, kind)
+      : Promise.resolve(null),
+  ]);
+  const effective =
+    pRecord && uRecord
+      ? newerConsentRecord(pRecord, uRecord)
+      : pRecord ?? uRecord;
+  if (effective) return toState(effective);
+  if (kind === "INVESTIGACION" && participant.consentDataUse) {
+    return {
+      granted: true,
+      textVersion: CONSENT_VERSION,
+      method: "PAPEL",
+      createdAt: null,
+      source: "FICHA",
+    };
+  }
+  return null;
+}
+
+export interface ParticipantConsentStates {
+  servicio: ConsentStateDTO | null;
+  investigacion: ConsentStateDTO | null;
+}
+
+// Estados efectivos (SERVICIO e INVESTIGACION) de varias fichas en una sola
+// consulta: para cada ficha, el registro más reciente entre la propia ficha y
+// su cuenta vinculada. Lo usa GET /api/participants para pintar el estado
+// vigente en la ficha y para que "Nueva evaluación" avise si falta el
+// consentimiento de servicio. (El historial de consentimientos es pequeño:
+// un registro por decisión; el orden ascendente hace que el último gane.)
+export async function effectiveConsentStatesForParticipants(
+  participants: {
+    id: string;
+    linkedUserId: string | null;
+    consentDataUse: boolean;
+  }[]
+): Promise<Map<string, ParticipantConsentStates>> {
+  const out = new Map<string, ParticipantConsentStates>();
+  if (participants.length === 0) return out;
+  const linkedUserIds = Array.from(
+    new Set(
+      participants
+        .map((p) => p.linkedUserId)
+        .filter((id): id is string => Boolean(id))
+    )
+  );
+  const records = await db.consentRecord.findMany({
+    where: {
+      OR: [
+        { participantId: { in: participants.map((p) => p.id) } },
+        ...(linkedUserIds.length > 0 ? [{ userId: { in: linkedUserIds } }] : []),
+      ],
+    },
+    include: {
+      recordedBy: { select: { name: true } },
+      user: { select: { name: true } },
+    },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+  });
+  // Registro con los nombres de quien otorgó (cuenta) o registró (personal).
+  type RecordWithName = ConsentRecord & {
+    recordedBy: { name: string } | null;
+    user: { name: string } | null;
+  };
+  // Último registro por (ficha o cuenta, kind): el orden ascendente deja el
+  // más reciente al final.
+  const byParticipant = new Map<string, RecordWithName>();
+  const byUser = new Map<string, RecordWithName>();
+  for (const r of records as RecordWithName[]) {
+    if (r.participantId) byParticipant.set(`${r.participantId}|${r.kind}`, r);
+    if (r.userId) byUser.set(`${r.userId}|${r.kind}`, r);
+  }
+  const toDto = (r: RecordWithName | undefined): ConsentStateDTO | null =>
+    r
+      ? {
+          granted: r.granted,
+          textVersion: r.textVersion,
+          method: r.method,
+          createdAt: r.createdAt.toISOString(),
+          notes: r.notes,
+          byName: r.user?.name ?? r.recordedBy?.name ?? null,
+        }
+      : null;
+  for (const p of participants) {
+    const pick = (kind: ConsentKind): ConsentStateDTO | null => {
+      const a = byParticipant.get(`${p.id}|${kind}`);
+      const b = p.linkedUserId
+        ? byUser.get(`${p.linkedUserId}|${kind}`)
+        : undefined;
+      // Un mismo registro puede llevar userId y participantId: newerConsentRecord
+      // lo devolvería intacto; con undefined se comporta igual (a ?? b).
+      const effective =
+        a && b ? newerConsentRecord(a, b) : a ?? b;
+      if (effective) return toDto(effective);
+      if (kind === "INVESTIGACION" && p.consentDataUse) {
+        return {
+          granted: true,
+          textVersion: CONSENT_VERSION,
+          method: "PAPEL",
+          createdAt: null,
+          source: "FICHA",
+        };
+      }
+      return null;
+    };
+    out.set(p.id, {
+      servicio: pick("SERVICIO"),
+      investigacion: pick("INVESTIGACION"),
+    });
+  }
+  return out;
 }
 
 // Estado de consentimientos de la cuenta autenticada (para /api/me/consent).

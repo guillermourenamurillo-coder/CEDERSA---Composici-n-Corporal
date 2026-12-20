@@ -8,7 +8,8 @@ import {
 
 // GET /api/users/linkable — cuentas de rol USUARIO activas disponibles para
 // vincular a una ficha de participante (selector "Cuenta vinculada").
-// Acceso: solo ADMIN, EVALUADOR e INVESTIGADOR.
+// Acceso: solo ADMIN y EVALUADOR (INVESTIGADOR: rol de datos anónimos, sin
+// fichas ni cuentas personales).
 //
 // Devuelve id, name y email (nunca se expone el ID en la UI; se usa solo como
 // valor interno del selector). Por defecto excluye las cuentas ya vinculadas a
@@ -18,7 +19,7 @@ import {
 export async function GET(req: NextRequest) {
   const user = await getAppSession();
   if (!user) return unauthorizedResponse();
-  if (user.role === "USUARIO") return forbiddenResponse();
+  if (user.role !== "ADMIN" && user.role !== "EVALUADOR") return forbiddenResponse();
 
   const url = new URL(req.url);
   const participantId = url.searchParams.get("participantId");

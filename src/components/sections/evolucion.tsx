@@ -97,11 +97,13 @@ export function EvolucionSection() {
   const { data: session } = useSession();
   const role = (session?.user as any)?.role as string | undefined;
 
-  // Evolución está disponible para ADMIN, EVALUADOR, INVESTIGADOR.
-  // USUARIO solo puede ver sus propios resultados (manejo futuro); por ahora
-  // mostramos acceso restringido para evitar crashes por 403 en endpoints.
-  if (role && !["ADMIN", "EVALUADOR", "INVESTIGADOR"].includes(role)) {
-    return <AccessRestricted required={["ADMIN", "EVALUADOR", "INVESTIGADOR"]} />;
+  // Evolución solo para ADMIN y EVALUADOR: muestra fichas y nombres de las
+  // personas evaluadas. INVESTIGADOR es un rol de datos anónimos (y sus
+  // endpoints responden 403); USUARIO solo puede ver sus propios resultados
+  // (manejo futuro); por ahora mostramos acceso restringido para evitar
+  // crashes por 403 en endpoints.
+  if (role && !["ADMIN", "EVALUADOR"].includes(role)) {
+    return <AccessRestricted required={["ADMIN", "EVALUADOR"]} />;
   }
 
   return <EvolucionInner />;

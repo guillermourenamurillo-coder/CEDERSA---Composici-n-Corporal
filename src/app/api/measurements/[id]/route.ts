@@ -10,11 +10,13 @@ import {
 } from "@/lib/permissions";
 
 // GET /api/measurements/[id] — detalle de una medición.
-// ADMIN, EVALUADOR e INVESTIGADOR: acceso a cualquier medición.
+// Solo ADMIN y EVALUADOR: el detalle muestra la ficha y los datos personales.
+// INVESTIGADOR: 403 (rol de datos anónimos).
 // USUARIO: solo sus propias mediciones (vinculadas por linkedUserId o email).
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const user = await getAppSession();
   if (!user) return unauthorizedResponse();
+  if (user.role === "INVESTIGADOR") return forbiddenResponse();
   const { id } = await params;
   const m = await db.measurement.findUnique({
     where: { id },

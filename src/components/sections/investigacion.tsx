@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { useSession } from "next-auth/react";
 import { useApiQuery } from "@/hooks/use-api-query";
 import {
   Card,
@@ -40,6 +41,10 @@ interface Equation {
 }
 
 export function InvestigacionSection() {
+  const { data: session } = useSession();
+  const role = (session?.user as any)?.role as string | undefined;
+  const isAdmin = role === "ADMIN";
+
   const [sex, setSex] = useState("ALL");
   const [ageMin, setAgeMin] = useState("");
   const [ageMax, setAgeMax] = useState("");
@@ -49,6 +54,13 @@ export function InvestigacionSection() {
   const [population, setPopulation] = useState("ALL");
   const [preview, setPreview] = useState<{ headers: string[]; rows: string[][]; total: number } | null>(null);
   const [downloading, setDownloading] = useState(false);
+  // Consulta de código (solo ADMIN): ¿a quién pertenece este código?
+  const [lookupCode, setLookupCode] = useState("");
+  const [lookupBusy, setLookupBusy] = useState(false);
+  const [lookupResult, setLookupResult] = useState<
+    { internalId: string; fullName: string; codigo: string } | null
+  >(null);
+  const [lookupError, setLookupError] = useState("");
 
   const { data: equations } = useApiQuery<Equation[]>("/api/equations");
   const equationsArr = Array.isArray(equations) ? equations : [];
@@ -101,6 +113,29 @@ export function InvestigacionSection() {
     }
   }
 
+  // Consulta de reidentificación (solo ADMIN): cada consulta queda
+  // registrada en la bitácora de auditoría.
+  async function lookupOwner() {
+    setLookupBusy(true);
+    setLookupResult(null);
+    setLookupError("");
+    try {
+      const r = await fetch("/api/research/lookup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ codigo: lookupCode }),
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.error || "Error al consultar el código");
+      setLookupResult(data);
+      toast.success("Consulta registrada en la bitácora");
+    } catch (e: any) {
+      setLookupError(e.message || "Error al consultar el código");
+    } finally {
+      setLookupBusy(false);
+    }
+  }
+
   return (
     <div className="space-y-6">
       <div>
@@ -115,11 +150,55 @@ export function InvestigacionSection() {
       <Alert className="border-blue-500/30 bg-blue-500/5">
         <ShieldCheck className="w-4 h-4 text-cedersa-blue" />
         <AlertDescription className="text-sm">
-          No incluye nombres ni identificadores personales. Cada participante se identifica
-          únicamente mediante un hash no reversible. La exportación respeta el consentimiento
+          No incluye nombres ni identificadores personales. Cada persona se identifica
+          únicamente con un código seudonimizado (P-…) estable entre exportaciones y no
+          reversible sin la clave del servidor. La exportación respeta el consentimiento
           informado y queda registrada en la bitácora de auditoría.
         </AlertDescription>
       </Alert>
+
+      {/* Consulta de código — SOLO ADMIN (la llave de reidentificación del
+          dataset; cada consulta queda en la bitácora). INVESTIGADOR no la ve. */}
+      {isAdmin && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base flex items-center gap-2">
+              <Lock className="w-4 h-4 text-primary" /> ¿A quién pertenece este código?
+            </CardTitle>
+            <CardDescription>
+              Disponible solo para el administrador. Cada consulta de reidentificación
+              queda registrada en la bitácora de auditoría.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div className="flex flex-col sm:flex-row gap-2">
+              <Input
+                value={lookupCode}
+                onChange={(e) => setLookupCode(e.target.value)}
+                placeholder="P-xxxxxxxxxxxx"
+                className="font-mono"
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") lookupOwner();
+                }}
+              />
+              <Button onClick={lookupOwner} disabled={lookupBusy || !lookupCode.trim()} className="sm:w-auto w-full">
+                {lookupBusy ? "Consultando…" : "Consultar"}
+              </Button>
+            </div>
+            {lookupResult && (
+              <div className="text-sm bg-muted border border-border rounded-md px-3 py-2 leading-relaxed">
+                El código <span className="font-mono font-medium">{lookupResult.codigo}</span>{" "}
+ corresponde a{" "}
+                <span className="font-medium">{lookupResult.fullName}</span> — código
+                interno <span className="font-mono font-medium">{lookupResult.internalId}</span>.
+              </div>
+            )}
+            {lookupError && (
+              <div className="text-sm text-cedersa-red">{lookupError}</div>
+            )}
+          </CardContent>
+        </Card>
+      )}
 
       <Card>
         <CardHeader>
@@ -198,7 +277,7 @@ export function InvestigacionSection() {
         <Card>
           <CardHeader>
             <CardTitle className="text-base flex items-center justify-between">
-              <span>Vista previa anonimizada</span>
+              <span>Vista previa seudonimizada</span>
               <Badge variant="secondary">n = {preview.total}</Badge>
             </CardTitle>
             <CardDescription>

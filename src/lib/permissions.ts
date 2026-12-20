@@ -81,9 +81,11 @@ export function canViewParticipant(
   user: SessionUser,
   participant: { linkedUserId?: string | null }
 ) {
-  // ADMIN, EVALUADOR e INVESTIGADOR ven todas las fichas (con nombres).
-  if (user.role === "ADMIN" || user.role === "EVALUADOR" || user.role === "INVESTIGADOR")
-    return true;
+  // ADMIN y EVALUADOR ven todas las fichas (con nombres).
+  // INVESTIGADOR ya NO: su rol es de datos anónimos (Investigación,
+  // Ecuaciones BIA y Dispositivos, los dos últimos en solo lectura) y no
+  // puede acceder a fichas ni a ningún dato personal.
+  if (user.role === "ADMIN" || user.role === "EVALUADOR") return true;
   // USUARIO solo ve su propio registro si el personal lo vinculó explícitamente
   // (linkedUserId). El correo NO otorga acceso: la coincidencia por email no es
   // una prueba de identidad.

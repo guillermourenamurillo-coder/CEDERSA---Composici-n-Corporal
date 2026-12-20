@@ -152,8 +152,11 @@ export function DispositivosSection() {
             BIA registrados en el centro (InBody, otro fabricante, tipo SFBIA/MFBIA/BIS).
           </p>
         </div>
-        <Dialog open={open} onOpenChange={setOpen}>
-          <Button onClick={openCreate}><Plus className="w-4 h-4 mr-2" /> Registrar dispositivo</Button>
+        {/* INVESTIGADOR (solo lectura) no ve el botón de registro; el
+            servidor además rechaza la escritura con 403. */}
+        {canEdit && (
+          <Dialog open={open} onOpenChange={setOpen}>
+            <Button onClick={openCreate}><Plus className="w-4 h-4 mr-2" /> Registrar dispositivo</Button>
           <DialogContent className="sm:max-w-lg">
             <DialogHeader>
               <DialogTitle>{editing ? "Editar dispositivo" : "Registrar dispositivo"}</DialogTitle>
@@ -219,6 +222,7 @@ export function DispositivosSection() {
             </form>
           </DialogContent>
         </Dialog>
+        )}
       </div>
 
       <Card>

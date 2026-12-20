@@ -45,6 +45,7 @@ import {
   Cpu,
   Calculator,
   Info,
+  Loader2,
   Save,
   FlaskConical,
   FileDown,
@@ -55,6 +56,10 @@ import { useAppStore } from "@/stores/app-store";
 import { AccessRestricted } from "@/components/access-restricted";
 import { ageAt } from "@/lib/age";
 import { ParticipantPicker } from "@/components/participant-picker";
+import {
+  missingReportFields,
+  reportGapsWarning,
+} from "@/lib/report/device-profiles";
 import { QualityBadge, InBodyBadge, CalculatedBadge, fmt } from "./_shared";
 import { InBodyUsbPanel, type InBodyUsbResult } from "./inbody-usb-panel";
 
@@ -158,6 +163,8 @@ function NuevaEvaluacionInner() {
   const [participantId, setParticipantId] = useState<string>(selectedParticipantId || "");
   const [deviceId, setDeviceId] = useState<string>("");
   const [dataOrigin, setDataOrigin] = useState<string>("MANUAL");
+  // Descarga del PDF del reporte en la pantalla final.
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
   // Muestra el selector de dispositivo aun cuando haya selección automática.
   const [showDeviceSelect, setShowDeviceSelect] = useState(false);
   const [checklist, setChecklist] = useState<Record<string, boolean>>({});
@@ -410,6 +417,74 @@ function NuevaEvaluacionInner() {
     setUsbMeasuredAt(measuredAt);
   }
 
+  // Aviso para el personal en la pantalla final: campos que el perfil del
+  // equipo espera para el reporte PDF y esta medición no trae. El reporte
+  // saldrá sin ellos (nunca inventa); el personal puede anotarlos o
+  // importarlos y volver a generar (src/lib/report/device-profiles.ts).
+  const reportGapsText = useMemo(() => {
+    const dev = devicesArr.find((d) => d.id === deviceId);
+    if (!dev) return null;
+    const toNum = (v: string | undefined) => {
+      const t = (v ?? "").toString().trim();
+      if (t === "") return null;
+      const n = Number(t);
+      return Number.isFinite(n) ? n : null;
+    };
+    const missing = missingReportFields(
+      {
+        weightKg: toNum(bia.weightKg),
+        resistanceR: toNum(bia.resistanceR),
+        reactanceXc: toNum(bia.reactanceXc),
+        phaseAngleDeg: toNum(bia.phaseAngleDeg),
+        calcPhaseAngle: computed?.pa ?? null,
+        inbodyMuscleMass: toNum(bia.inbodyMuscleMass),
+        inbodyFatMass: toNum(bia.inbodyFatMass),
+        inbodyFatPercent: toNum(bia.inbodyFatPercent),
+        inbodyVisceralFat: toNum(bia.inbodyVisceralFat),
+        inbodyTBW: toNum(bia.inbodyTBW),
+        inbodyRawJson: usbExtras?.inbodyRawJson ?? null,
+        equationId: equationId || null,
+      },
+      { manufacturer: dev.manufacturer, model: dev.model }
+    );
+    return reportGapsWarning(missing);
+  }, [devicesArr, deviceId, bia, usbExtras, equationId, computed]);
+
+  // Descarga del reporte PDF de la evaluación recién guardada: usa el id de
+  // la medición guardada (nunca el nombre) y el nombre de archivo que fija el
+  // servidor (CEDERSA_<código interno>_<fecha>.pdf).
+  async function downloadSavedPdf() {
+    if (!savedId) return;
+    setDownloadingPdf(true);
+    try {
+      const r = await fetch(`/api/reports/${savedId}/generate-pdf`, {
+        method: "POST",
+      });
+      if (!r.ok) {
+        const err = await r.json().catch(() => ({}));
+        throw new Error(err.error || "Error al generar el PDF");
+      }
+      const blob = await r.blob();
+      const cd = r.headers.get("Content-Disposition") || "";
+      const m = cd.match(/filename="?([^";]+)"?/);
+      const fileName =
+        m?.[1] || `CEDERSA_${participant?.internalId || "evaluacion"}.pdf`;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      toast.success("Reporte PDF descargado");
+    } catch (e: any) {
+      toast.error(e.message || "Error inesperado");
+    } finally {
+      setDownloadingPdf(false);
+    }
+  }
+
   async function save() {
     if (!participant || !deviceId) {
       toast.error("Faltan datos obligatorios");
@@ -463,6 +538,9 @@ function NuevaEvaluacionInner() {
       const saved = await r.json();
       setSavedId(saved.id);
       setPreview(saved);
+      // Pantalla final: tras guardar se muestra "Evaluación registrada" con
+      // el botón de descarga del reporte y el aviso de campos faltantes.
+      setStep(6);
       toast.success("Evaluación guardada con trazabilidad");
     } catch (e: any) {
       toast.error(e.message);
@@ -1069,7 +1147,15 @@ function NuevaEvaluacionInner() {
             {savedId && (
               <div className="text-sm">
                 <div><strong>ID de medición:</strong> <code className="bg-muted px-1.5 py-0.5 rounded text-xs">{savedId}</code></div>
-                <div className="mt-2 flex gap-2 flex-wrap">
+                <div className="mt-3 flex gap-2 flex-wrap">
+                  <Button size="sm" onClick={downloadSavedPdf} disabled={downloadingPdf}>
+                    {downloadingPdf ? (
+                      <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                    ) : (
+                      <FileDown className="w-4 h-4 mr-2" />
+                    )}
+                    Descargar PDF
+                  </Button>
                   <Button size="sm" variant="outline" onClick={() => setSection("evolucion")}>
                     Ver evolución del participante
                   </Button>
@@ -1077,6 +1163,18 @@ function NuevaEvaluacionInner() {
                     Generar reporte PDF
                   </Button>
                 </div>
+                {/* Aviso para el personal: campos del perfil del equipo que
+                    la medición no trae; el PDF saldrá sin ellos. */}
+                {reportGapsText && (
+                  <Alert className="mt-3 border-amber-500/40 bg-amber-500/5">
+                    <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+                    <AlertTitle>Este reporte saldrá incompleto</AlertTitle>
+                    <AlertDescription className="text-xs leading-relaxed">
+                      {reportGapsText} Puede completar los datos en Participantes
+                      y volver a generar el reporte desde Reportes.
+                    </AlertDescription>
+                  </Alert>
+                )}
               </div>
             )}
           </CardContent>

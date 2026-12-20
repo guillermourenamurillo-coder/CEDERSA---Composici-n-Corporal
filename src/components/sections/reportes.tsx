@@ -21,9 +21,13 @@ import {
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { toast } from "sonner";
-import { FileText, Download, Loader2, ExternalLink, FileDown, ChevronLeft, ChevronRight } from "lucide-react";
+import { FileText, Download, Loader2, ExternalLink, FileDown, ChevronLeft, ChevronRight, TriangleAlert } from "lucide-react";
 import { AccessRestricted } from "@/components/access-restricted";
 import { fmt, fmtDate, QualityBadge } from "./_shared";
+import {
+  missingReportFields,
+  reportGapsWarning,
+} from "@/lib/report/device-profiles";
 
 interface Measurement {
   id: string;
@@ -32,6 +36,19 @@ interface Measurement {
   inbodyFatPercent: number | null;
   calcFatPercent: number | null;
   qualityScore: string;
+  // Campos para el aviso de faltantes del reporte (perfil del equipo):
+  // el listado ya trae todos los campos de la medición.
+  dataOrigin?: string;
+  resistanceR?: number | null;
+  reactanceXc?: number | null;
+  phaseAngleDeg?: number | null;
+  calcPhaseAngle?: number | null;
+  inbodyMuscleMass?: number | null;
+  inbodyFatMass?: number | null;
+  inbodyTBW?: number | null;
+  inbodyVisceralFat?: number | null;
+  inbodyRawJson?: string | null;
+  equationId?: string | null;
   participant: { internalId: string; fullName: string };
   device: { manufacturer: string; model: string };
 }
@@ -182,11 +199,23 @@ function ReportesInner() {
                     <TableCell colSpan={7} className="text-muted-foreground text-sm">Cargando...</TableCell>
                   </TableRow>
                 ) : dataArr.length > 0 ? (
-                  dataArr.map((m) => (
+                  dataArr.map((m) => {
+                    // Aviso para el personal: campos del perfil del equipo que
+                    // esta medición no trae; el PDF saldrá sin ellos.
+                    const gaps = reportGapsWarning(
+                      missingReportFields(m, m.device)
+                    );
+                    return (
                     <TableRow key={m.id}>
                       <TableCell className="font-medium">
                         {m.participant.fullName}
                         <div className="text-[11px] text-muted-foreground">{m.participant.internalId}</div>
+                        {gaps && (
+                          <div className="mt-1 flex items-start gap-1 text-[11px] leading-snug text-amber-600 dark:text-amber-400">
+                            <TriangleAlert className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+                            <span>{gaps}</span>
+                          </div>
+                        )}
                       </TableCell>
                       <TableCell className="text-sm">{fmtDate(m.measuredAt)}</TableCell>
                       <TableCell className="text-sm">{m.device.manufacturer} {m.device.model}</TableCell>
@@ -211,7 +240,8 @@ function ReportesInner() {
                         </Button>
                       </TableCell>
                     </TableRow>
-                  ))
+                    );
+                  })
                 ) : (
                   <TableRow>
                     <TableCell colSpan={7} className="text-muted-foreground text-sm">

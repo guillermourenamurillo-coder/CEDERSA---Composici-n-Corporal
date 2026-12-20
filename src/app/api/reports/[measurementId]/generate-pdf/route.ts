@@ -9,12 +9,15 @@ import {
   canViewParticipant,
 } from "@/lib/permissions";
 import { generateMeasurementPdf } from "@/lib/pdf/generator";
+import { appDateParts } from "@/lib/age";
 
 // POST /api/reports/[measurementId]/generate-pdf — genera el reporte PDF.
 //
 // En Vercel serverless el filesystem es efímero y read-only salvo /tmp.
 // Por eso devolvemos el PDF directamente como respuesta (streaming binary),
 // sin escribirlo a disco. El navegador lo descarga o abre en nueva pestaña.
+// El nombre de archivo es CEDERSA_<internalId>_<AAAA-MM-DD>.pdf (fecha de
+// la medición en hora CR; nunca el nombre de la persona).
 //
 // Permisos:
 // - ADMIN y EVALUADOR: cualquier medición.
@@ -47,7 +50,30 @@ export async function POST(
     return forbiddenResponse("No tiene acceso a este reporte.");
   }
 
-  const pdfBuffer = generateMeasurementPdf(measurement as any);
+  // Historial para la página 2 del reporte: evaluaciones no reemplazadas de
+  // esta persona, en orden cronológico (el PDF muestra las últimas 6).
+  const historyRaw = await db.measurement.findMany({
+    where: { participantId: measurement.participantId, superseded: false },
+    orderBy: { measuredAt: "asc" },
+    select: {
+      id: true,
+      measuredAt: true,
+      weightKg: true,
+      inbodyMuscleMass: true,
+      inbodyFatMass: true,
+      inbodyFatPercent: true,
+      calcFM: true,
+      calcFatPercent: true,
+    },
+  });
+
+  const pdfBuffer = generateMeasurementPdf(measurement as any, {
+    history: historyRaw,
+  });
+
+  // Nombre de archivo: CEDERSA_<código interno>_<fecha de medición>.pdf.
+  const { year, month, day } = appDateParts(measurement.measuredAt);
+  const fileName = `CEDERSA_${measurement.participant.internalId}_${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}.pdf`;
 
   // Registrar en BD (sin pdfPath persistente; el PDF se sirve on-demand).
   await db.report.create({
@@ -70,7 +96,7 @@ export async function POST(
     status: 200,
     headers: {
       "Content-Type": "application/pdf",
-      "Content-Disposition": `inline; filename="reporte_${measurementId}.pdf"`,
+      "Content-Disposition": `attachment; filename="${fileName}"`,
       "Content-Length": String(pdfBuffer.length),
     },
   });

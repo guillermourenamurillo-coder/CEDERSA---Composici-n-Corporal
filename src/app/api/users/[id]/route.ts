@@ -48,7 +48,13 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
     if (typeof body.active !== "boolean") {
       return Response.json({ error: "active debe ser booleano." }, { status: 400 });
     }
-    if (body.active !== existing.active) data.active = body.active;
+    if (body.active !== existing.active) {
+      data.active = body.active;
+      // Al desactivar se sella la revocación de sesiones (passwordChangedAt):
+      // los tokens vigentes quedan invalidados y NO reviven si la cuenta se
+      // reactiva más tarde; la persona inicia sesión de nuevo.
+      if (body.active === false) data.passwordChangedAt = new Date();
+    }
   }
   if (body.password !== undefined && body.password !== "") {
     if (typeof body.password !== "string" || body.password.length < 8) {

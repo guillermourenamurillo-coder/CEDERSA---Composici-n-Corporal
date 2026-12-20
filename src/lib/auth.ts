@@ -59,6 +59,7 @@ export const authOptions: NextAuthOptions = {
           email: user.email,
           name: user.name,
           role: user.role,
+          passwordChangedAt: user.passwordChangedAt,
         } as any;
       },
     }),
@@ -69,19 +70,37 @@ export const authOptions: NextAuthOptions = {
     // El token se refresca en CADA solicitud: rol, nombre, correo y estado
     // (active) se leen de la base para que un cambio de rol o una
     // desactivación surtan efecto de inmediato, sin esperar el vencimiento
-    // del JWT (8 h). Además, un token emitido antes del último cambio de
-    // contraseña (User.passwordChangedAt) queda invalidado.
+    // del JWT (8 h).
+    //
+    // Invalidación por cambio de contraseña: NO se usa iat, porque NextAuth
+    // v4 re-firma la cookie en cada consulta (p. ej. GET /api/auth/session)
+    // y re-emite iat=ahora, así que un token viejo "reviviría" con solo
+    // consultar la sesión. En su lugar, al iniciar sesión se congela en el
+    // token pwdAt = passwordChangedAt de ese momento (ms; 0 si era null) y
+    // la sesión es válida solo mientras ese valor siga IGUAL en la base
+    // (cambiar la contraseña, propia o asignada por ADMIN, lo altera).
+    // Los tokens emitidos antes de este despliegue no traen pwdAt: se
+    // tratan como 0 y siguen siendo válidos mientras passwordChangedAt
+    // sea null en la base.
+    //
+    // La invalidación es PEGAJOSA: una vez token.valid === false se
+    // devuelve tal cual, sin consultar la base, y jamás vuelve a true
+    // (tampoco si la cuenta se reactiva: la persona inicia sesión de
+    // nuevo y obtiene un token nuevo).
     async jwt({ token, user }) {
       if (user) {
         token.id = (user as any).id;
         token.role = (user as any).role;
+        const pwdAt = (user as any).passwordChangedAt;
+        token.pwdAt = pwdAt ? new Date(pwdAt).getTime() : 0;
       }
+      // PEGAJOSO: si esta sesión ya fue invalidada, se queda así.
+      if (token.valid === false) return token;
       if (token.id) {
         const dbUser = await db.user
           .findUnique({
             where: { id: token.id as string },
             select: {
-              id: true,
               email: true,
               name: true,
               role: true,
@@ -90,17 +109,12 @@ export const authOptions: NextAuthOptions = {
             },
           })
           .catch(() => null);
-        const issuedAtMs = typeof token.iat === "number" ? token.iat * 1000 : null;
-        if (
-          !dbUser ||
-          !dbUser.active ||
-          (dbUser.passwordChangedAt !== null &&
-            issuedAtMs !== null &&
-            // Comparación con granularidad de SEGUNDOS: iat se emite truncado
-            // al segundo, así que un inicio de sesión realizado en el mismo
-            // segundo que el cambio de contraseña no debe rechazarse.
-            Math.floor(issuedAtMs / 1000) < Math.floor(dbUser.passwordChangedAt.getTime() / 1000))
-        ) {
+        const dbPwdAt = dbUser?.passwordChangedAt
+          ? dbUser.passwordChangedAt.getTime()
+          : 0;
+        // Sin pwdAt (token anterior al despliegue) se compara como 0.
+        const tokenPwdAt = typeof token.pwdAt === "number" ? token.pwdAt : 0;
+        if (!dbUser || !dbUser.active || dbPwdAt !== tokenPwdAt) {
           token.valid = false;
         } else {
           token.valid = true;

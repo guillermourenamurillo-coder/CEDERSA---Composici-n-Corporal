@@ -13,12 +13,21 @@ import {
   FlaskConical,
   FileText,
   Settings,
+  KeyRound,
   LogOut,
   Menu,
   Sun,
   Moon,
   X,
+  CircleUserRound,
 } from "lucide-react";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { useTheme } from "next-themes";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -46,6 +55,7 @@ import { InvestigacionSection } from "@/components/sections/investigacion";
 import { ReportesSection } from "@/components/sections/reportes";
 import { AjustesSection } from "@/components/sections/ajustes";
 import { ConsentGate } from "@/components/consent-gate";
+import { ChangePasswordDialog } from "@/components/change-password-dialog";
 
 interface NavItem {
   id: Section;
@@ -85,13 +95,23 @@ function roleLabel(role?: string) {
 }
 
 export function AppShell() {
-  const { data: session } = useSession();
+  const { data: session, status } = useSession();
   const { theme, setTheme } = useTheme();
   const { currentSection, setSection } = useAppStore();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [pwOpen, setPwOpen] = useState(false);
 
   const role = (session?.user as any)?.role as string | undefined;
   const navItems = NAV_ITEMS.filter((item) => !item.roles || (role && item.roles.includes(role)));
+
+  // La sesión quedó invalidada en el servidor (contraseña cambiada,
+  // cuenta desactivada o eliminada): cerrar también en el cliente.
+  useEffect(() => {
+    if (status === "loading") return;
+    if (session && !session.user) {
+      signOut({ callbackUrl: "/" });
+    }
+  }, [session, status]);
 
   // Si la sección actual no está disponible para el rol, redirigir a la primera disponible.
   useEffect(() => {
@@ -205,14 +225,28 @@ export function AppShell() {
               {roleLabel(role)}
             </Badge>
           </div>
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label="Cerrar sesión"
-            onClick={() => signOut({ callbackUrl: "/" })}
-          >
-            <LogOut className="w-4 h-4" />
-          </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" size="icon" aria-label="Menú de usuario">
+                <CircleUserRound className="w-5 h-5" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-52">
+              <DropdownMenuItem onClick={() => setPwOpen(true)}>
+                <KeyRound className="w-4 h-4 mr-2" />
+                Cambiar contraseña
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                onClick={() => signOut({ callbackUrl: "/" })}
+                className="text-rose-600 focus:text-rose-600"
+              >
+                <LogOut className="w-4 h-4 mr-2" />
+                Cerrar sesión
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <ChangePasswordDialog open={pwOpen} onOpenChange={setPwOpen} />
         </div>
       </header>
 

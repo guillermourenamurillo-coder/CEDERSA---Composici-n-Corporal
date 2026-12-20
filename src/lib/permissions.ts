@@ -12,32 +12,35 @@ export interface SessionUser {
   role: UserRole;
 }
 
+// Lee el usuario VIGENTE de la base: rol, nombre y estado al día.
+// El rol del JWT puede tener hasta 8 horas; el de la base siempre es el
+// actual. Si la cuenta no existe o está desactivada (active=false) se
+// responde como no autenticado.
+async function sessionUserFromDb(userId: string): Promise<SessionUser | null> {
+  const u = await db.user.findUnique({
+    where: { id: userId },
+    select: { id: true, email: true, name: true, role: true, active: true },
+  });
+  if (!u || !u.active) return null;
+  return { id: u.id, email: u.email, name: u.name, role: u.role };
+}
+
 export async function getCurrentUser(
   req: NextApiRequest,
   res: NextApiResponse
 ): Promise<SessionUser | null> {
   const session = await getServerSession(req, res, authOptions);
-  if (!session?.user) return null;
-  const u = session.user as any;
-  return {
-    id: u.id,
-    email: u.email ?? "",
-    name: u.name ?? "",
-    role: u.role as UserRole,
-  };
+  const u = (session?.user as { id?: string } | undefined) ?? undefined;
+  if (!u?.id) return null;
+  return sessionUserFromDb(u.id);
 }
 
 // Versión para App Router (route handlers) — sin req/res.
 export async function getAppSession(): Promise<SessionUser | null> {
   const session = await getServerSession(authOptions);
-  if (!session?.user) return null;
-  const u = session.user as any;
-  return {
-    id: u.id,
-    email: u.email ?? "",
-    name: u.name ?? "",
-    role: u.role as UserRole,
-  };
+  const u = (session?.user as { id?: string } | undefined) ?? undefined;
+  if (!u?.id) return null;
+  return sessionUserFromDb(u.id);
 }
 
 // Verifica rol y devuelve usuario o respuesta de error para route handlers.

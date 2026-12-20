@@ -1,8 +1,15 @@
-// Seed idempotente — CEDERSA | Composición Corporal
+// Seed — CEDERSA | Composición Corporal
 // ============================================================================
-// Este script NO borra datos. Usa upsert para crear o actualizar cada registro.
-// Es seguro ejecutarlo múltiples veces: si el registro ya existe, se actualiza
-// con los valores definidos aquí; si no existe, se crea.
+// Este script NO borra datos.
+//
+// Usuarios: SOLO crea los que no existan (por correo). NUNCA modifica una
+// cuenta existente: no le cambia la contraseña, el rol, el nombre ni el
+// estado (active). Así, ejecutarlo sin --if-empty contra una base con datos
+// reales no revierte la contraseña del ADMIN a la publicada aquí ni
+// reactiva cuentas demo desactivadas.
+//
+// Dispositivos y ecuaciones: upsert idempotente (crear o actualizar), seguro
+// de ejecutar múltiples veces.
 //
 // Uso:
 //   bun run scripts/seed.ts                 # seed completo
@@ -302,15 +309,24 @@ const EQUATIONS = [
 ];
 
 async function seedUsers() {
-  console.log("Asegurando usuarios demo (upsert)...");
+  console.log("Asegurando usuarios demo (solo se crean los que falten)...");
   for (const u of USERS) {
-    const passwordHash = await bcrypt.hash(u.pass, 10);
-    const result = await prisma.user.upsert({
+    // Si la cuenta ya existe NO se toca: ni contraseña, ni rol, ni nombre,
+    // ni active. La contraseña publicada aquí SOLO se usa al crear.
+    const existing = await prisma.user.findUnique({
       where: { email: u.email },
-      update: { name: u.name, role: u.role, passwordHash, active: true },
-      create: { email: u.email, name: u.name, role: u.role, passwordHash, active: true },
+      select: { id: true },
     });
-    console.log(`  usuario: ${result.email} (${result.role})`);
+    if (existing) {
+      console.log(`  usuario ya existente, sin cambios: ${u.email}`);
+      continue;
+    }
+    const passwordHash = await bcrypt.hash(u.pass, 10);
+    const created = await prisma.user.create({
+      data: { email: u.email, name: u.name, role: u.role, passwordHash, active: true },
+      select: { email: true, role: true },
+    });
+    console.log(`  usuario creado: ${created.email} (${created.role})`);
   }
 }
 
@@ -366,7 +382,7 @@ async function main() {
     }
     console.log("Tabla User vacía — ejecutando seed inicial...");
   } else {
-    console.log("Seed completo (idempotente, upsert)...");
+    console.log("Seed completo (usuarios: solo faltantes; dispositivos y ecuaciones: upsert)...");
   }
 
   await seedUsers();

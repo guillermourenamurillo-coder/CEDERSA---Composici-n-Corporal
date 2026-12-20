@@ -16,7 +16,9 @@ export default function Home() {
     );
   }
 
-  if (!session) {
+  // session sin user = sesión invalidada en el servidor (contraseña
+  // cambiada, cuenta desactivada o eliminada): mostrar el inicio de sesión.
+  if (!session?.user) {
     return <LoginScreen />;
   }
 

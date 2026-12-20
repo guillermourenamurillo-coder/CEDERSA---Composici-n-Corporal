@@ -21,6 +21,12 @@ model User {
   active       Boolean  @default(true)
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
+  // Momento del último cambio de contraseña (propio o asignado por ADMIN).
+  // Los tokens JWT emitidos ANTES de esta fecha se rechazan, para invalidar
+  // las sesiones abiertas tras un cambio de contraseña. Campo nuevo,
+  // opcional: el esquema solo crece y se aplica con `prisma db push`
+  // sin --accept-data-loss.
+  passwordChangedAt DateTime?
   measurements Measurement[]
   auditLogs    AuditLog[]
   // Consentimientos informados (Ley 8968) — solo campos nuevos, nada se borra.

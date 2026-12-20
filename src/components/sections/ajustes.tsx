@@ -158,7 +158,10 @@ function UsersTab() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ active: !u.active }),
       });
-      if (!r.ok) throw new Error("Error al actualizar");
+      if (!r.ok) {
+        const err = await r.json().catch(() => ({}));
+        throw new Error(err.error || "Error al actualizar");
+      }
       toast.success(u.active ? "Usuario desactivado" : "Usuario activado");
       queryClient.invalidateQueries({ queryKey: ["users"] });
     } catch (e: any) {

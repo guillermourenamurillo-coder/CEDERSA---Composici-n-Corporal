@@ -30,6 +30,9 @@ export async function GET(req: NextRequest) {
   }
   const url = new URL(req.url);
   const range = url.searchParams.get("range") || "all";
+  // Sin límite de filas: el take de 200 en orden ascendente cortaba las
+  // evaluaciones MÁS RECIENTES (se quedaba con las más viejas). Las
+  // mediciones son de una sola ficha, así que el histórico es acotado.
   const measurements = await db.measurement.findMany({
     where: { participantId: participant.id },
     orderBy: { measuredAt: "asc" },
@@ -38,7 +41,6 @@ export async function GET(req: NextRequest) {
       equation: { select: { name: true, authors: true, year: true } },
       conditions: true,
     },
-    take: 200,
   });
 
   // Aplicar filtro de rango si no es "all"

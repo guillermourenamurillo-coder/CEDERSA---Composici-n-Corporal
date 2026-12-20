@@ -30,6 +30,7 @@ import {
 } from "@/components/ui/select";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
+import { APP_TIME_ZONE } from "@/lib/age";
 import {
   Dialog,
   DialogContent,
@@ -258,7 +259,7 @@ export function DispositivosSection() {
                         {d.softwareName ? `${d.softwareName} ${d.softwareVersion || ""}` : "—"}
                       </TableCell>
                       <TableCell className="text-sm">
-                        {d.calibrationDate ? new Date(d.calibrationDate).toLocaleDateString("es-CR") : "—"}
+                        {d.calibrationDate ? new Date(d.calibrationDate).toLocaleDateString("es-CR", { timeZone: APP_TIME_ZONE }) : "—"}
                       </TableCell>
                       <TableCell className="text-sm">{d._count?.measurements ?? 0}</TableCell>
                       {canEdit && (

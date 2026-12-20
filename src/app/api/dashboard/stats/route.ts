@@ -1,5 +1,6 @@
 import { db } from "@/lib/db";
 import { getAppSession, unauthorizedResponse, forbiddenResponse } from "@/lib/permissions";
+import { ageAt, appTodayStartUtc, appMonthStartUtc } from "@/lib/age";
 
 // GET /api/dashboard/stats — resumen administrativo de CEDERSA.
 // ADMIN, EVALUADOR e INVESTIGADOR ven estadísticas agregadas.
@@ -9,10 +10,12 @@ export async function GET() {
   if (!user) return unauthorizedResponse();
   if (user.role === "USUARIO") return forbiddenResponse();
 
+  // "Hoy" y "este mes" en la zona institucional (America/Costa_Rica): el
+  // servidor de producción corre en UTC y sin esto las evaluaciones de
+  // después de las 18:00 hora local se contarían en el día siguiente.
   const now = new Date();
-  const startToday = new Date(now);
-  startToday.setHours(0, 0, 0, 0);
-  const startMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+  const startToday = appTodayStartUtc(now);
+  const startMonth = appMonthStartUtc(now);
 
   const [todayCount, monthCount, participantsCount, measurementsCount, devicesCount] = await Promise.all([
     db.measurement.count({ where: { measuredAt: { gte: startToday } } }),
@@ -32,7 +35,8 @@ export async function GET() {
   const participants = await db.participant.findMany({ select: { birthDate: true } });
   const ageBuckets = { "<18": 0, "18-40": 0, "41-60": 0, "61+": 0 };
   for (const p of participants) {
-    const age = now.getFullYear() - p.birthDate.getFullYear();
+    // Edad exacta (años cumplidos, comparando mes y día).
+    const age = ageAt(p.birthDate, now);
     if (age < 18) ageBuckets["<18"]++;
     else if (age <= 40) ageBuckets["18-40"]++;
     else if (age <= 60) ageBuckets["41-60"]++;

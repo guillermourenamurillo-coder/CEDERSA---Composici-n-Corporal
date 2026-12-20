@@ -43,6 +43,7 @@ import { Plus, Search, Users, TrendingUp, Pencil } from "lucide-react";
 import { useSession } from "next-auth/react";
 import { useAppStore } from "@/stores/app-store";
 import { fmtDate } from "./_shared";
+import { ageAt } from "@/lib/age";
 
 interface Participant {
   id: string;
@@ -84,9 +85,9 @@ interface LinkableUser {
 // Valor interno del selector para "Sin vincular" (Radix no permite "" en SelectItem).
 const NO_LINK = "__none__";
 
+// Edad exacta (años cumplidos) en la fecha de consulta, helper único.
 function age(birthDate: string) {
-  const b = new Date(birthDate);
-  return new Date().getFullYear() - b.getFullYear();
+  return ageAt(birthDate, new Date());
 }
 
 // Quién registró el consentimiento vigente: personal (PAPEL) o la propia

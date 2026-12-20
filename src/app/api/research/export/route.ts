@@ -1,6 +1,8 @@
 import { NextRequest } from "next/server";
+import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { getAppSession, forbiddenResponse, unauthorizedResponse, logAction } from "@/lib/permissions";
+import { ageAt, appDateParts } from "@/lib/age";
 
 // GET /api/research/export — exporta dataset anónimo en CSV.
 // No incluye nombres ni identificadores personales.
@@ -18,17 +20,31 @@ export async function GET(req: NextRequest) {
   const equationId = url.searchParams.get("equationId");
   const population = url.searchParams.get("population");
 
-  const measurements = await db.measurement.findMany({
-    where: equationId ? { equationId } : {},
-    include: { participant: true, device: true, equation: true },
-    orderBy: { measuredAt: "asc" },
-    take: 5000,
-  });
+  // Procesar TODAS las filas por lotes (cursor sobre id): antes el take
+  // fijo de 5000 dejaba fuera el resto del dataset.
+  const BATCH = 1000;
+  const measurements: Prisma.MeasurementGetPayload<{
+    include: { participant: true; device: true; equation: true };
+  }>[] = [];
+  let cursorId: string | undefined;
+  for (;;) {
+    const batch = await db.measurement.findMany({
+      where: equationId ? { equationId } : {},
+      include: { participant: true, device: true, equation: true },
+      orderBy: [{ measuredAt: "asc" }, { id: "asc" }],
+      take: BATCH,
+      ...(cursorId ? { cursor: { id: cursorId }, skip: 1 } : {}),
+    });
+    if (batch.length === 0) break;
+    measurements.push(...batch);
+    if (batch.length < BATCH) break;
+    cursorId = batch[batch.length - 1].id;
+  }
 
-  const now = new Date();
   const filtered = measurements.filter((m) => {
     if (sex && m.participant.sex !== sex) return false;
-    const age = m.measuredAt.getFullYear() - m.participant.birthDate.getFullYear();
+    // Edad exacta al momento de la medición (años cumplidos).
+    const age = ageAt(m.participant.birthDate, m.measuredAt);
     if (ageMin && age < Number(ageMin)) return false;
     if (ageMax && age > Number(ageMax)) return false;
     if (from && new Date(m.measuredAt) < new Date(from)) return false;
@@ -73,7 +89,7 @@ export async function GET(req: NextRequest) {
 
   // CSV con escape simple de comillas
   const rows = filtered.map((m) => {
-    const age = m.measuredAt.getFullYear() - m.participant.birthDate.getFullYear();
+    const age = ageAt(m.participant.birthDate, m.measuredAt);
     const idHash = simpleHash(m.id);
     return [
       idHash,
@@ -113,10 +129,14 @@ export async function GET(req: NextRequest) {
   const csv = [headers.join(","), ...rows].join("\n");
   await logAction(user.id, "EXPORT", `Exportación de investigación: ${filtered.length} registros`);
 
+  // Fecha del archivo en la zona institucional (no en la del servidor UTC).
+  const today = appDateParts(new Date());
+  const ymd = `${today.year}-${String(today.month).padStart(2, "0")}-${String(today.day).padStart(2, "0")}`;
+
   return new Response(csv, {
     headers: {
       "Content-Type": "text/csv; charset=utf-8",
-      "Content-Disposition": `attachment; filename="cedersa_dataset_anonimo_${now.toISOString().slice(0, 10)}.csv"`,
+      "Content-Disposition": `attachment; filename="cedersa_dataset_anonimo_${ymd}.csv"`,
     },
   });
 }

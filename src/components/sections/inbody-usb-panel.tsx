@@ -31,6 +31,7 @@ import {
   toMeasurementFields,
 } from "@/lib/inbody/inbody230";
 import { fmt } from "./_shared";
+import { ageAt, APP_TIME_ZONE } from "@/lib/age";
 
 type DpResult = ReturnType<typeof decodeDP>;
 type DrResult = ReturnType<typeof decodeDR>;
@@ -65,19 +66,17 @@ const STATUS_TEXT: Record<string, string> = {
 };
 
 function fullYears(birthDate: string): number {
-  const b = new Date(birthDate);
-  const now = new Date();
-  let age = now.getFullYear() - b.getFullYear();
-  const m = now.getMonth() - b.getMonth();
-  if (m < 0 || (m === 0 && now.getDate() < b.getDate())) age--;
-  return age;
+  // Helper único: años cumplidos en la zona institucional. Debe seguir
+  // enviando al InBody la misma edad correcta que antes (resta de años con
+  // ajuste de mes y día), ahora sin depender de la zona del navegador.
+  return ageAt(birthDate, new Date());
 }
 
 function fmtDateTime(iso: string | null): string {
   if (!iso) return "—";
   const d = new Date(iso);
   if (isNaN(d.getTime())) return iso;
-  return d.toLocaleString("es-CR", { dateStyle: "short", timeStyle: "short" });
+  return d.toLocaleString("es-CR", { timeZone: APP_TIME_ZONE, dateStyle: "short", timeStyle: "short" });
 }
 
 /**

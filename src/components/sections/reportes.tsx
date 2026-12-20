@@ -21,7 +21,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { toast } from "sonner";
-import { FileText, Download, Loader2, ExternalLink, FileDown } from "lucide-react";
+import { FileText, Download, Loader2, ExternalLink, FileDown, ChevronLeft, ChevronRight } from "lucide-react";
 import { AccessRestricted } from "@/components/access-restricted";
 import { fmt, fmtDate, QualityBadge } from "./_shared";
 
@@ -34,6 +34,14 @@ interface Measurement {
   qualityScore: string;
   participant: { internalId: string; fullName: string };
   device: { manufacturer: string; model: string };
+}
+
+interface MeasurementsPage {
+  measurements: Measurement[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
 }
 
 export function ReportesSection() {
@@ -50,16 +58,26 @@ export function ReportesSection() {
 
 function ReportesInner() {
   const [generatingId, setGeneratingId] = useState<string | null>(null);
+  // Paginación: la API ya no corta en 200; Anterior/Siguiente + total.
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
 
-  const { data, isLoading, refetch } = useQuery<Measurement[]>({
-    queryKey: ["measurements-recent"],
+  const { data, isLoading, refetch } = useQuery<MeasurementsPage>({
+    queryKey: ["measurements-recent", page, pageSize],
     queryFn: async () => {
-      const r = await fetch("/api/measurements");
+      const r = await fetch(`/api/measurements?page=${page}&pageSize=${pageSize}`);
       if (!r.ok) throw new Error("Error al cargar mediciones");
       return r.json();
     },
+    placeholderData: (prev) => prev, // no parpadea al cambiar de página
   });
-  const dataArr = Array.isArray(data) ? data : [];
+  const dataArr = data?.measurements ?? [];
+  const total = data?.total ?? 0;
+  const totalPages = data?.totalPages ?? 1;
+  const curPage = data?.page ?? page;
+  const curSize = data?.pageSize ?? pageSize;
+  const from = total === 0 ? 0 : (curPage - 1) * curSize + 1;
+  const to = Math.min(curPage * curSize, total);
 
   async function generatePdf(m: Measurement) {
     setGeneratingId(m.id);
@@ -99,10 +117,49 @@ function ReportesInner() {
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Evaluaciones recientes</CardTitle>
-          <CardDescription>
-            Haga clic en "Generar PDF" para producir el reporte.
-          </CardDescription>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <CardTitle className="text-base">Evaluaciones ({total})</CardTitle>
+              <CardDescription>
+                Haga clic en "Generar PDF" para producir el reporte. Las
+                evaluaciones se recorren por páginas para no perder las antiguas.
+              </CardDescription>
+            </div>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={curPage <= 1 || isLoading}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+              >
+                <ChevronLeft className="w-4 h-4" /> Anterior
+              </Button>
+              <span className="text-xs text-muted-foreground whitespace-nowrap">
+                {from}–{to} de {total} · página {curPage} de {totalPages}
+              </span>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={curPage >= totalPages || isLoading}
+                onClick={() => setPage((p) => p + 1)}
+              >
+                Siguiente <ChevronRight className="w-4 h-4" />
+              </Button>
+              <select
+                className="h-8 rounded-md border border-input bg-background px-2 text-xs"
+                value={pageSize}
+                onChange={(e) => {
+                  setPageSize(Number(e.target.value));
+                  setPage(1);
+                }}
+                aria-label="Evaluaciones por página"
+              >
+                {[10, 20, 50, 100].map((n) => (
+                  <option key={n} value={n}>{n} por página</option>
+                ))}
+              </select>
+            </div>
+          </div>
         </CardHeader>
         <CardContent>
           <div className="overflow-x-auto max-h-[60vh] overflow-y-auto">

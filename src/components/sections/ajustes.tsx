@@ -47,8 +47,8 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { PasswordInput } from "@/components/ui/password-input";
 import { toast } from "sonner";
-import { Settings, Users, ScrollText, Plus, Pencil, Trash2 } from "lucide-react";
-import { fmtDate } from "./_shared";
+import { Settings, Users, ScrollText, Plus, Pencil, Trash2, CalendarClock } from "lucide-react";
+import { fmtDate, fmt } from "./_shared";
 
 interface User {
   id: string;
@@ -93,12 +93,16 @@ export function AjustesSection() {
         <TabsList>
           <TabsTrigger value="users"><Users className="w-4 h-4 mr-1.5" /> Usuarios</TabsTrigger>
           <TabsTrigger value="audit"><ScrollText className="w-4 h-4 mr-1.5" /> Auditoría</TabsTrigger>
+          <TabsTrigger value="data"><CalendarClock className="w-4 h-4 mr-1.5" /> Calidad de datos</TabsTrigger>
         </TabsList>
         <TabsContent value="users" className="mt-4">
           <UsersTab />
         </TabsContent>
         <TabsContent value="audit" className="mt-4">
           <AuditTab />
+        </TabsContent>
+        <TabsContent value="data" className="mt-4">
+          <AgeReviewCard />
         </TabsContent>
       </Tabs>
     </div>
@@ -280,6 +284,99 @@ function UsersTab() {
               ) : (
                 <TableRow>
                   <TableCell colSpan={6} className="text-muted-foreground text-sm">Sin usuarios.</TableCell>
+                </TableRow>
+              )}
+            </TableBody>
+          </Table>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+// Evaluaciones a revisar por edad (solo lectura): las guardadas con una
+// ecuación que usa la edad en su fórmula y en las que la edad con que se
+// calculó (resta de años del método antiguo) difiere de la exacta.
+interface AgeReviewItem {
+  measurementId: string;
+  internalId: string;
+  fullName: string;
+  measuredAt: string;
+  equationName: string;
+  equationYear: number;
+  oldAge: number;
+  exactAge: number;
+  outputVariable: string;
+  storedValue: number | null;
+  recomputedValue: number | null;
+}
+
+function AgeReviewCard() {
+  const { data, isLoading } = useQuery<AgeReviewItem[]>({
+    queryKey: ["age-review"],
+    queryFn: async () => {
+      const r = await fetch("/api/measurements/age-audit");
+      if (!r.ok) throw new Error("Error al cargar la revisión de edad");
+      return r.json();
+    },
+  });
+  const dataArr = Array.isArray(data) ? data : [];
+  const unit = (v: string) => (v === "FFM" ? " kg" : v === "TBW" ? " L" : "");
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-base">Evaluaciones a revisar por edad ({dataArr.length})</CardTitle>
+        <CardDescription>
+          Evaluaciones guardadas con una ecuación que usa la edad en su fórmula
+          y en las que la edad con que se calculó (año menos año, método
+          antiguo) difiere de la edad exacta (años cumplidos en la fecha de la
+          medición). Consulta de solo lectura: no se modifica ninguna
+          evaluación guardada; revise cada caso y reevalúe si lo considera
+          necesario.
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        <div className="overflow-x-auto max-h-[60vh] overflow-y-auto">
+          <Table>
+            <TableHeader className="sticky top-0 bg-card">
+              <TableRow>
+                <TableHead>Participante</TableHead>
+                <TableHead>Fecha</TableHead>
+                <TableHead>Ecuación</TableHead>
+                <TableHead>Edad usada</TableHead>
+                <TableHead>Edad exacta</TableHead>
+                <TableHead>Valor guardado</TableHead>
+                <TableHead>Con edad exacta</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {isLoading ? (
+                <TableRow>
+                  <TableCell colSpan={7} className="text-muted-foreground text-sm">Cargando...</TableCell>
+                </TableRow>
+              ) : dataArr.length > 0 ? (
+                dataArr.map((r) => (
+                  <TableRow key={r.measurementId}>
+                    <TableCell className="font-medium">
+                      {r.fullName}
+                      <div className="text-[11px] text-muted-foreground">{r.internalId}</div>
+                    </TableCell>
+                    <TableCell className="text-sm">{fmtDate(r.measuredAt)}</TableCell>
+                    <TableCell className="text-sm">
+                      {r.equationName} ({r.equationYear})
+                      <div className="text-[11px] text-muted-foreground">{r.outputVariable}</div>
+                    </TableCell>
+                    <TableCell className="text-sm">{r.oldAge} años</TableCell>
+                    <TableCell className="text-sm font-medium">{r.exactAge} años</TableCell>
+                    <TableCell className="text-sm">{r.storedValue != null ? `${fmt(r.storedValue)}${unit(r.outputVariable)}` : "—"}</TableCell>
+                    <TableCell className="text-sm">{r.recomputedValue != null ? `${fmt(r.recomputedValue)}${unit(r.outputVariable)}` : "—"}</TableCell>
+                  </TableRow>
+                ))
+              ) : (
+                <TableRow>
+                  <TableCell colSpan={7} className="text-muted-foreground text-sm">
+                    No hay evaluaciones que revisar por edad.
+                  </TableCell>
                 </TableRow>
               )}
             </TableBody>

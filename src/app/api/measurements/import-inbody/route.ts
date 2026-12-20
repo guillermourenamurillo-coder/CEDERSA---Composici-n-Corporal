@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { db } from "@/lib/db";
 import { getAppSession, forbiddenResponse, unauthorizedResponse } from "@/lib/permissions";
 import { inbodyAdapter } from "@/lib/inbody/adapter";
+import { validateImportRecord } from "@/lib/measurements/validate";
 
 // Importa un archivo CSV o XLSX de exportación de InBody.
 // Multipart/form-data: campo `file` + `participantId` + `deviceId` (opcional,
@@ -28,6 +29,15 @@ export async function POST(req: NextRequest) {
     }
   } catch (e: any) {
     return Response.json({ error: `Error al parsear el archivo: ${e?.message || e}` }, { status: 400 });
+  }
+
+  // Validación numérica: los valores de cada fila del archivo se contrastan
+  // con la MISMA tabla de rangos plausibles que usa el registro manual.
+  for (let i = 0; i < result.records.length; i++) {
+    const error = validateImportRecord(result.records[i], i);
+    if (error) {
+      return Response.json({ error }, { status: 400 });
+    }
   }
 
   // Si se indica participante y dispositivo, crear mediciones directamente.

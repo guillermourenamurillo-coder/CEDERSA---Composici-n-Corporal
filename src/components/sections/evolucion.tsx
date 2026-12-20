@@ -42,6 +42,7 @@ import { TrendingUp, ArrowDown, ArrowUp, Minus } from "lucide-react";
 import { useAppStore } from "@/stores/app-store";
 import { AccessRestricted } from "@/components/access-restricted";
 import { fmt, fmtDate, QualityBadge } from "./_shared";
+import { ageAt, APP_TIME_ZONE } from "@/lib/age";
 import {
   effectiveComposition,
   type CompositionSource,
@@ -152,7 +153,7 @@ function EvolucionInner() {
     effList.some((e) => e.source === "Ecuación");
 
   const chartData = measurements.map((m, i) => ({
-    fecha: new Date(m.measuredAt).toLocaleDateString("es-CR", { day: "2-digit", month: "2-digit", year: "2-digit" }),
+    fecha: new Date(m.measuredAt).toLocaleDateString("es-CR", { timeZone: APP_TIME_ZONE, day: "2-digit", month: "2-digit", year: "2-digit" }),
     "Masa libre de grasa (kg)": effList[i].ffm,
     "Masa grasa (kg)": effList[i].fm,
     "% Grasa": effList[i].fatPercent,
@@ -206,7 +207,7 @@ function EvolucionInner() {
             <div className="mt-4 grid grid-cols-2 sm:grid-cols-4 gap-3 text-sm">
               <Info2 label="Sexo" value={participant.sex} />
               <Info2 label="Altura" value={`${participant.heightCm} cm`} />
-              <Info2 label="Edad" value={`${new Date().getFullYear() - new Date(participant.birthDate).getFullYear()} años`} />
+              <Info2 label="Edad" value={`${ageAt(participant.birthDate, new Date())} años`} />
               <Info2 label="Evaluaciones" value={String(measurements.length)} />
             </div>
           )}

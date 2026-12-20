@@ -9,6 +9,7 @@ import {
   type DecodedInBody230,
   type SegmentalValues,
 } from "@/lib/composition";
+import { ageAt, APP_TIME_ZONE } from "@/lib/age";
 
 type MeasurementWithRelations = Prisma.MeasurementGetPayload<{
   include: {
@@ -34,22 +35,17 @@ function fmtInt(n: number | null | undefined, suffix = ""): string {
 
 function fmtDate(d: Date | string): string {
   const date = typeof d === "string" ? new Date(d) : d;
+  // Zona institucional: el servidor de producción corre en UTC y sin esto
+  // la hora salía 6 horas adelantada y las evaluaciones después de las
+  // 18:00 con la fecha del día siguiente.
   return date.toLocaleDateString("es-CR", {
+    timeZone: APP_TIME_ZONE,
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
   });
-}
-
-function computeAge(birthDate: Date | string, at: Date | string): number {
-  const b = typeof birthDate === "string" ? new Date(birthDate) : birthDate;
-  const a = typeof at === "string" ? new Date(at) : at;
-  let age = a.getFullYear() - b.getFullYear();
-  const m = a.getMonth() - b.getMonth();
-  if (m < 0 || (m === 0 && a.getDate() < b.getDate())) age--;
-  return age;
 }
 
 // Frecuencia reportada: la de la medición; si no, las del dispositivo
@@ -145,7 +141,8 @@ export function generateMeasurementPdf(measurement: MeasurementWithRelations): B
   doc.text("1. Datos generales", margin, y);
   y += 14;
   const p = measurement.participant;
-  const age = computeAge(p.birthDate, measurement.measuredAt);
+  // Edad al medir: años cumplidos en la fecha de la medición (helper único).
+  const age = ageAt(p.birthDate, measurement.measuredAt);
   autoTable(doc, {
     startY: y,
     head: [["Campo", "Valor"]],

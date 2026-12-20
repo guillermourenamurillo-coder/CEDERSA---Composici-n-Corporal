@@ -53,6 +53,7 @@ import {
 } from "lucide-react";
 import { useAppStore } from "@/stores/app-store";
 import { AccessRestricted } from "@/components/access-restricted";
+import { ageAt } from "@/lib/age";
 import { QualityBadge, InBodyBadge, CalculatedBadge, fmt } from "./_shared";
 import { InBodyUsbPanel, type InBodyUsbResult } from "./inbody-usb-panel";
 
@@ -281,10 +282,9 @@ function NuevaEvaluacionInner() {
     return "AMARILLO";
   }, [checklist]);
 
-  // Seleccionar ecuación automáticamente cuando hay participante + variables
-  const age = participant
-    ? new Date().getFullYear() - new Date(participant.birthDate).getFullYear()
-    : 0;
+  // Seleccionar ecuación automáticamente cuando hay participante + variables.
+  // Edad exacta (años cumplidos en zona institucional, helper único).
+  const age = participant ? ageAt(participant.birthDate, new Date()) : 0;
 
   const variablesAvailable = useMemo(() => {
     const v: string[] = [];

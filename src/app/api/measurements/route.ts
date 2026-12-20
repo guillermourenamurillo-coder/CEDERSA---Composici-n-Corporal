@@ -3,6 +3,8 @@ import type { Equation } from "@prisma/client";
 import { db } from "@/lib/db";
 import { getAppSession, forbiddenResponse, unauthorizedResponse } from "@/lib/permissions";
 import { equationIncompatibilityReason, type ExcludeReason } from "@/lib/equations/selector";
+import { ageAt } from "@/lib/age";
+import { parseMeasurementBody } from "@/lib/measurements/validate";
 
 export async function GET(req: NextRequest) {
   const user = await getAppSession();
@@ -12,18 +14,37 @@ export async function GET(req: NextRequest) {
   const participantId = url.searchParams.get("participantId");
   const where: any = {};
   if (participantId) where.participantId = participantId;
-  const measurements = await db.measurement.findMany({
-    where,
-    orderBy: { measuredAt: "desc" },
-    include: {
-      participant: true,
-      device: true,
-      equation: true,
-      evaluator: { select: { id: true, name: true, email: true } },
-    },
-    take: 200,
+
+  // Paginación: ?page y ?pageSize (por defecto 50, máximo 100), con el
+  // total para los controles Anterior/Siguiente de Reportes. Así ya no se
+  // pierden las evaluaciones antiguas que quedaban fuera del límite de 200.
+  const page = Math.max(1, parseInt(url.searchParams.get("page") || "1", 10) || 1);
+  const pageSize = Math.min(
+    100,
+    Math.max(1, parseInt(url.searchParams.get("pageSize") || "50", 10) || 50)
+  );
+  const [total, measurements] = await Promise.all([
+    db.measurement.count({ where }),
+    db.measurement.findMany({
+      where,
+      orderBy: { measuredAt: "desc" },
+      include: {
+        participant: true,
+        device: true,
+        equation: true,
+        evaluator: { select: { id: true, name: true, email: true } },
+      },
+      skip: (page - 1) * pageSize,
+      take: pageSize,
+    }),
+  ]);
+  return Response.json({
+    measurements,
+    total,
+    page,
+    pageSize,
+    totalPages: Math.max(1, Math.ceil(total / pageSize)),
   });
-  return Response.json(measurements);
 }
 
 export async function POST(req: NextRequest) {
@@ -41,10 +62,25 @@ export async function POST(req: NextRequest) {
   if (!device) return Response.json({ error: "Dispositivo no encontrado" }, { status: 404 });
 
   const measuredAt = body.measuredAt ? new Date(body.measuredAt) : new Date();
-  const heightCm = body.heightCm ? Number(body.heightCm) : participant.heightCm;
-  const weightKg = body.weightKg ? Number(body.weightKg) : null;
-  const R = body.resistanceR ? Number(body.resistanceR) : null;
-  const Xc = body.reactanceXc ? Number(body.reactanceXc) : null;
+  if (isNaN(measuredAt.getTime())) {
+    return Response.json(
+      { error: "La fecha de medición no es válida." },
+      { status: 400 }
+    );
+  }
+
+  // Validación numérica única (parser + rangos plausibles): vacío = null,
+  // 0 se conserva como 0, texto no numérico y valores fuera de rango → 400
+  // con el nombre del campo (antes un 0 se guardaba como vacío y un texto
+  // producía un 500 sin mensaje).
+  const parsed = parseMeasurementBody(body);
+  if (!parsed.ok) return Response.json({ error: parsed.error }, { status: 400 });
+  const v = parsed.values;
+
+  const heightCm = v.heightCm ?? participant.heightCm;
+  const weightKg = v.weightKg;
+  const R = v.resistanceR;
+  const Xc = v.reactanceXc;
 
   // Cálculos transparentes si hay R y altura
   let calcResistanceIndex: number | null = null;
@@ -67,24 +103,22 @@ export async function POST(req: NextRequest) {
   if (eqId) {
     equation = await db.equation.findUnique({ where: { id: eqId } });
   }
-  const age = measuredAt.getFullYear() - participant.birthDate.getFullYear();
+  // Edad exacta: años cumplidos en la fecha de la medición (comparando mes
+  // y día, en zona America/Costa_Rica; la fecha de nacimiento es fecha de
+  // calendario). La resta simple de años daba un año de más antes del
+  // cumpleaños.
+  const age = ageAt(participant.birthDate, measuredAt);
   // Defensa en el servidor: la ecuación debe seguir siendo compatible con el
   // sexo y la edad del participante y con la frecuencia de la medición
   // (mismo criterio que el selector). Si no lo es, se rechaza con 400 en vez
   // de calcular con ella.
   if (equation) {
-    const freqRaw = body.frequencyKHz;
-    const measurementFrequencyKHz =
-      freqRaw === null || freqRaw === undefined || freqRaw === ""
-        ? null
-        : Number(freqRaw);
+    // La frecuencia ya viene normalizada por el parser único (null = vacía).
+    const measurementFrequencyKHz = v.frequencyKHz;
     const reason = equationIncompatibilityReason(equation, {
       sex: participant.sex,
       age,
-      frequencyKHz:
-        measurementFrequencyKHz != null && Number.isFinite(measurementFrequencyKHz)
-          ? measurementFrequencyKHz
-          : null,
+      frequencyKHz: measurementFrequencyKHz,
     });
     if (reason) {
       return Response.json(
@@ -129,27 +163,27 @@ export async function POST(req: NextRequest) {
       heightCm,
       resistanceR: R,
       reactanceXc: Xc,
-      impedanceZ: body.impedanceZ ? Number(body.impedanceZ) : null,
-      phaseAngleDeg: body.phaseAngleDeg ? Number(body.phaseAngleDeg) : null,
-      frequencyKHz: body.frequencyKHz ? Number(body.frequencyKHz) : null,
-      segRArmR: body.segRArmR ? Number(body.segRArmR) : null,
-      segLArmR: body.segLArmR ? Number(body.segLArmR) : null,
-      segTrunkR: body.segTrunkR ? Number(body.segTrunkR) : null,
-      segRLegR: body.segRLegR ? Number(body.segRLegR) : null,
-      segLLegR: body.segLLegR ? Number(body.segLLegR) : null,
-      segRArmXc: body.segRArmXc ? Number(body.segRArmXc) : null,
-      segLArmXc: body.segLArmXc ? Number(body.segLArmXc) : null,
-      segTrunkXc: body.segTrunkXc ? Number(body.segTrunkXc) : null,
-      segRLegXc: body.segRLegXc ? Number(body.segRLegXc) : null,
-      segLLegXc: body.segLLegXc ? Number(body.segLLegXc) : null,
+      impedanceZ: v.impedanceZ,
+      phaseAngleDeg: v.phaseAngleDeg,
+      frequencyKHz: v.frequencyKHz,
+      segRArmR: v.segRArmR,
+      segLArmR: v.segLArmR,
+      segTrunkR: v.segTrunkR,
+      segRLegR: v.segRLegR,
+      segLLegR: v.segLLegR,
+      segRArmXc: v.segRArmXc,
+      segLArmXc: v.segLArmXc,
+      segTrunkXc: v.segTrunkXc,
+      segRLegXc: v.segRLegXc,
+      segLLegXc: v.segLLegXc,
       multiFreqData: body.multiFreqData || null,
-      inbodyMuscleMass: body.inbodyMuscleMass ? Number(body.inbodyMuscleMass) : null,
-      inbodyFatMass: body.inbodyFatMass ? Number(body.inbodyFatMass) : null,
-      inbodyFatPercent: body.inbodyFatPercent ? Number(body.inbodyFatPercent) : null,
-      inbodyVisceralFat: body.inbodyVisceralFat ? Number(body.inbodyVisceralFat) : null,
-      inbodyTBW: body.inbodyTBW ? Number(body.inbodyTBW) : null,
-      inbodyECW: body.inbodyECW ? Number(body.inbodyECW) : null,
-      inbodyICW: body.inbodyICW ? Number(body.inbodyICW) : null,
+      inbodyMuscleMass: v.inbodyMuscleMass,
+      inbodyFatMass: v.inbodyFatMass,
+      inbodyFatPercent: v.inbodyFatPercent,
+      inbodyVisceralFat: v.inbodyVisceralFat,
+      inbodyTBW: v.inbodyTBW,
+      inbodyECW: v.inbodyECW,
+      inbodyICW: v.inbodyICW,
       inbodySegmentalLean: body.inbodySegmentalLean || null,
       inbodyRawJson: body.inbodyRawJson || null,
       dataOrigin: body.dataOrigin || "MANUAL",

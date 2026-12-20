@@ -2,6 +2,7 @@
 
 import { cn } from "@/lib/utils";
 import { Circle } from "lucide-react";
+import { APP_TIME_ZONE } from "@/lib/age";
 
 export function QualityBadge({ score, className }: { score: string; className?: string }) {
   const map: Record<string, { color: string; label: string; ring: string }> = {
@@ -70,7 +71,10 @@ export function fmt(n: number | null | undefined, digits = 1, suffix = ""): stri
 
 export function fmtDate(d: Date | string): string {
   const date = typeof d === "string" ? new Date(d) : d;
+  // Zona institucional: las fechas del servidor son instantes UTC y deben
+  // mostrarse en hora de Costa Rica aunque el navegador esté en otra zona.
   return date.toLocaleDateString("es-CR", {
+    timeZone: APP_TIME_ZONE,
     year: "numeric",
     month: "short",
     day: "2-digit",

@@ -39,6 +39,7 @@ import {
 import { TrendingUp, FileDown, Loader2, Info, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
 import { fmt, fmtDate, QualityBadge } from "./_shared";
+import { APP_TIME_ZONE } from "@/lib/age";
 import {
   effectiveComposition,
   type CompositionSource,
@@ -291,6 +292,7 @@ export function MiEvolucionSection() {
 
   const chartData = measurements.map((m, i) => ({
     fecha: new Date(m.measuredAt).toLocaleDateString("es-CR", {
+      timeZone: APP_TIME_ZONE,
       day: "2-digit",
       month: "2-digit",
       year: "2-digit",

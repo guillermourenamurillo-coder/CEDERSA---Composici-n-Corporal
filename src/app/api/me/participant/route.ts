@@ -20,13 +20,15 @@ export async function GET() {
     );
   }
   // Buscar participante vinculado únicamente por linkedUserId.
+  // Sin límite de filas: el take de 200 en orden ascendente cortaba las
+  // evaluaciones MÁS RECIENTES de la ficha (se quedaba con las más viejas).
+  // La ficha es de una sola persona, así que el histórico completo es acotado.
   const participant = await db.participant.findFirst({
     where: { linkedUserId: user.id },
     include: {
       measurements: {
         orderBy: { measuredAt: "asc" },
         include: { device: true, equation: true, conditions: true },
-        take: 200,
       },
     },
   });

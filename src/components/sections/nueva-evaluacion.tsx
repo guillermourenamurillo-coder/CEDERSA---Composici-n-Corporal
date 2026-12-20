@@ -54,6 +54,7 @@ import {
 import { useAppStore } from "@/stores/app-store";
 import { AccessRestricted } from "@/components/access-restricted";
 import { ageAt } from "@/lib/age";
+import { ParticipantPicker } from "@/components/participant-picker";
 import { QualityBadge, InBodyBadge, CalculatedBadge, fmt } from "./_shared";
 import { InBodyUsbPanel, type InBodyUsbResult } from "./inbody-usb-panel";
 
@@ -569,20 +570,18 @@ function NuevaEvaluacionInner() {
           <CardHeader>
             <CardTitle className="text-base">Seleccionar participante</CardTitle>
             <CardDescription>
-              Elija la persona a evaluar. Si no existe, créelo primero en Participantes.
+              Elija la persona a evaluar buscando por nombre, código o cédula.
+              Si no existe, créelo primero en Participantes.
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <Select value={participantId} onValueChange={setParticipantId}>
-              <SelectTrigger><SelectValue placeholder="Seleccione un participante" /></SelectTrigger>
-              <SelectContent>
-                {participantsArr.map((p) => (
-                  <SelectItem key={p.id} value={p.id}>
-                    {p.fullName} ({p.internalId}) — {p.sex === "MASCULINO" ? "M" : "F"} — {p.heightCm} cm
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            {/* Buscador de participantes (reglas compartidas de src/lib/search.ts):
+                entrega siempre el id de la ficha elegida, nunca el nombre. */}
+            <ParticipantPicker
+              participants={participantsArr}
+              value={participantId || null}
+              onSelect={setParticipantId}
+            />
             {participant && (
               <div className="mt-4 grid grid-cols-2 sm:grid-cols-4 gap-3 text-sm">
                 <Info2 label="Sexo" value={participant.sex} />

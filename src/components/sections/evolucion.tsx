@@ -41,6 +41,7 @@ import {
 import { TrendingUp, ArrowDown, ArrowUp, Minus } from "lucide-react";
 import { useAppStore } from "@/stores/app-store";
 import { AccessRestricted } from "@/components/access-restricted";
+import { ParticipantPicker } from "@/components/participant-picker";
 import { fmt, fmtDate, QualityBadge } from "./_shared";
 import { ageAt, APP_TIME_ZONE } from "@/lib/age";
 import {
@@ -192,19 +193,14 @@ function EvolucionInner() {
           <CardTitle className="text-base">Selección de participante</CardTitle>
         </CardHeader>
         <CardContent>
-          <Select
-            value={selectedParticipantId || ""}
-            onValueChange={(v) => selectParticipant(v)}
-          >
-            <SelectTrigger><SelectValue placeholder="Seleccione un participante" /></SelectTrigger>
-            <SelectContent>
-              {participantsArr.map((p) => (
-                <SelectItem key={p.id} value={p.id}>
-                  {p.fullName} ({p.internalId})
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          {/* Buscador de participantes (reglas compartidas de
+              src/lib/search.ts): entrega siempre el id de la ficha elegida,
+              nunca el nombre, aunque haya nombres repetidos. */}
+          <ParticipantPicker
+            participants={participantsArr}
+            value={selectedParticipantId || null}
+            onSelect={(id) => selectParticipant(id)}
+          />
           {participant && (
             <div className="mt-4 grid grid-cols-2 sm:grid-cols-4 gap-3 text-sm">
               <Info2 label="Sexo" value={participant.sex} />

@@ -38,6 +38,8 @@ import {
 } from "@/components/ui/select";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Textarea } from "@/components/ui/textarea";
+import { UserPicker } from "@/components/participant-picker";
+import { matchesAllWords, normalizeSearchText } from "@/lib/search";
 import { toast } from "sonner";
 import { Plus, Search, Users, TrendingUp, Pencil } from "lucide-react";
 import { useSession } from "next-auth/react";
@@ -218,14 +220,16 @@ export function ParticipantesSection() {
       ) || null
     : null;
 
-  const filtered = (data || []).filter((p) => {
-    const q = search.toLowerCase();
-    return (
-      p.fullName.toLowerCase().includes(q) ||
-      p.internalId.toLowerCase().includes(q) ||
-      (p.identification || "").toLowerCase().includes(q)
-    );
-  });
+  // Filtro con las mismas reglas del buscador de participantes (reglas
+  // institucionales en src/lib/search.ts): texto parcial en cualquier parte,
+  // sin mayúsculas ni tildes ni ñ, cada palabra en cualquier orden y cédula
+  // incluida.
+  const filtered = (data || []).filter((p) =>
+    matchesAllWords(
+      [p.fullName, p.internalId, p.identification || ""].map(normalizeSearchText),
+      search
+    )
+  );
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -462,19 +466,15 @@ export function ParticipantesSection() {
                 )}
                 <div className="col-span-2 space-y-1.5 border-t pt-3">
                   <Label htmlFor="linkedUserId">Cuenta vinculada (rol USUARIO)</Label>
-                  <Select value={linkedSel} onValueChange={setLinkedSel}>
-                    <SelectTrigger id="linkedUserId">
-                      <SelectValue placeholder="Sin vincular" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value={NO_LINK}>Sin vincular</SelectItem>
-                      {(linkableUsers || []).map((u) => (
-                        <SelectItem key={u.id} value={u.id}>
-                          {u.name} ({u.email})
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                  {/* Buscador de cuentas (nombre o correo, sin tildes, palabras
+                      en cualquier orden) con la opción "Sin vincular"; la
+                      lógica de vinculación es la misma: el vínculo se guarda
+                      solo al enviar el formulario. */}
+                  <UserPicker
+                    users={linkableUsers || []}
+                    value={linkedSel === NO_LINK ? null : linkedSel}
+                    onSelect={(userId) => setLinkedSel(userId || NO_LINK)}
+                  />
                   <p className="text-[11px] text-muted-foreground">
                     Solo cuentas activas con rol USUARIO no vinculadas a otra
                     ficha. El vínculo se guarda al guardar el formulario, tras
@@ -498,7 +498,7 @@ export function ParticipantesSection() {
             <div className="relative w-full sm:w-72">
               <Search className="absolute left-2.5 top-2.5 w-4 h-4 text-muted-foreground" />
               <Input
-                placeholder="Buscar por nombre, código o identificación"
+                placeholder="Buscar por nombre, código o cédula"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 className="pl-8"

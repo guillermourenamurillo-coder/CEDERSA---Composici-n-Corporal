@@ -9,9 +9,10 @@
 // existe se omite; si una sección queda sin datos se omite entera; si solo
 // hay un panel segmental ocupa el ancho; las tarjetas se redistribuyen.
 //
-// Origen de cada valor con marca discreta y leyenda al pie:
-//   I = InBody (del dispositivo) · C = Calculado (ecuación o fórmula de la
-//   app, p. ej. IMC) · A = Anotado por el evaluador (digitado a mano).
+// Origen de los valores: los del equipo van SIN marca (son la mayoría);
+// solo se marca la excepción con una letra en superíndice:
+//   C = calculado por la app (p. ej. IMC) · A = anotado por el evaluador.
+// La leyenda al pie de cada página lo explica.
 //
 // Formato es-CR: coma decimal, un decimal. Letra mínima 8 pt.
 
@@ -23,7 +24,6 @@ import {
   decodeInBodyRaw,
   effectiveComposition,
   type SegmentalValues,
-  type CompositionSource,
 } from "@/lib/composition";
 import { ageAt, APP_TIME_ZONE } from "@/lib/age";
 
@@ -67,13 +67,14 @@ const BLUE_SILHOUETTE: [number, number, number] = [86, 130, 178];
 const CREAM: [number, number, number] = [252, 246, 237];
 const ORANGE_SILHOUETTE: [number, number, number] = [232, 143, 40];
 const DARK: [number, number, number] = [34, 36, 40];
-const MARK_GRAY: [number, number, number] = [150, 152, 158];
+const MARK_GRAY: [number, number, number] = [108, 110, 116];
 
-// Tipos de origen y su marca discreta.
-type Origin = "I" | "C" | "A";
+// Marcas de origen: SOLO las excepciones (C/A). Los valores del equipo no
+// llevan marca; la leyenda al pie lo aclara.
+type Origin = "C" | "A";
 
 const ORIGIN_LEGEND =
-  "Marcas de origen: I = InBody (valor del dispositivo) · C = Calculado (ecuación o fórmula de la app) · A = Anotado por el evaluador.";
+  "Valores del equipo salvo: C = calculado por la app; A = anotado por el evaluador.";
 
 const FOOTER_TEXT =
   "Los resultados de bioimpedancia son estimaciones dependientes del dispositivo, sus ecuaciones, la hidratación y las condiciones de medición. " +
@@ -102,17 +103,21 @@ function fmtInt(n: number | null | undefined): string {
   return String(Math.round(n));
 }
 
-function fmtDate(d: Date | string): string {
+function fmtDateTime(d: Date | string): string {
   const date = typeof d === "string" ? new Date(d) : d;
-  // Hora institucional (Costa Rica): el servidor de producción corre en UTC.
-  return date.toLocaleDateString("es-CR", {
+  // Hora institucional (Costa Rica). Formato 24 h en UNA línea para que la
+  // fecha de medición nunca se parta en dos renglones: "20/12/2026 · 10:31".
+  const parts = new Intl.DateTimeFormat("es-CR", {
     timeZone: APP_TIME_ZONE,
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
-  });
+    hourCycle: "h23",
+  }).formatToParts(date);
+  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "";
+  return `${get("day")}/${get("month")}/${get("year")} · ${get("hour")}:${get("minute")}`;
 }
 
 function fmtDateShort(d: Date): string {
@@ -125,16 +130,32 @@ function fmtDateShort(d: Date): string {
   }).format(d);
 }
 
+// Frase para la persona evaluada según la calidad registrada (nunca la
+// palabra "Precaución").
 function qualityLabel(s: string): string {
   switch (s) {
     case "VERDE":
       return "Condiciones adecuadas";
     case "AMARILLO":
-      return "Precaución";
+      return "Condiciones con observaciones";
     case "ROJO":
-      return "Condiciones potencialmente inadecuadas";
+      return "Condiciones no óptimas; interpretar con cautela";
     default:
       return s;
+  }
+}
+
+// Color del punto de calidad (verde / ámbar / rojo).
+function qualityColor(s: string): [number, number, number] {
+  switch (s) {
+    case "VERDE":
+      return [43, 122, 80];
+    case "AMARILLO":
+      return [204, 145, 0];
+    case "ROJO":
+      return [166, 47, 40];
+    default:
+      return GRAY;
   }
 }
 
@@ -190,11 +211,15 @@ function drawUnaMark(doc: jsPDF, topY: number): void {
 // Encabezado institucional (igual en todas las páginas). Devuelve la Y donde
 // puede empezar el contenido.
 function drawHeader(doc: jsPDF): number {
-  // Logo CEDERSA a la izquierda (imagen cuadrada).
+  // Logo CEDERSA a la izquierda: ~18 mm de ancho, manteniendo la proporción
+  // de la imagen original (fuente de alta resolución: se ve nítido).
   const logo = loadLogo();
   if (logo) {
     try {
-      doc.addImage(logo, "JPEG", MARGIN, 26, 43, 43);
+      const props = doc.getImageProperties(logo);
+      const logoW = 51; // 18 mm
+      const logoH = (logoW * props.height) / props.width;
+      doc.addImage(logo, "JPEG", MARGIN, 24, logoW, logoH);
     } catch {
       // imagen corrupta: se omite sin romper el reporte
     }
@@ -206,19 +231,20 @@ function drawHeader(doc: jsPDF): number {
   const centerName =
     "Centro de Estudios para el Desarrollo del Rendimiento Físico y la Salud";
   // Si no cabe en una línea se reduce (mínimo 8 pt) y se envuelve.
+  const textX = MARGIN + 62;
   let nameSize = 9;
   doc.setFontSize(nameSize);
-  while (doc.getTextWidth(centerName) > 396 && nameSize > 8) {
+  while (doc.getTextWidth(centerName) > 385 && nameSize > 8) {
     nameSize -= 0.25;
     doc.setFontSize(nameSize);
   }
-  const nameLines = doc.splitTextToSize(centerName, 400);
-  doc.text(nameLines.slice(0, 2), MARGIN + 52, 38);
+  const nameLines = doc.splitTextToSize(centerName, 388);
+  doc.text(nameLines.slice(0, 2), textX, 38);
   // Subtítulo gris debajo.
   doc.setFont("helvetica", "normal");
   doc.setFontSize(8);
   doc.setTextColor(...GRAY);
-  doc.text("Universidad Nacional · CIEMHCAVI", MARGIN + 52, 38 + nameLines.length * 11);
+  doc.text("Universidad Nacional · CIEMHCAVI", textX, 38 + nameLines.length * 11);
   // Marca de la UNA a la derecha, en color vino.
   drawUnaMark(doc, 26);
   // Línea horizontal vino a todo el ancho.
@@ -260,30 +286,13 @@ function sectionHeading(doc: jsPDF, y: number, title: string, rightNote?: string
   return y + 18;
 }
 
-// Dibuja un valor y su marca de origen (letra discreta en gris claro).
+// Marca de origen de una excepción (C/A) en superíndice: pequeña pero
+// legible, en negrita para que no parezca una raya suelta.
 function markOrigin(doc: jsPDF, x: number, y: number, origin: Origin): void {
-  doc.setFont("helvetica", "normal");
+  doc.setFont("helvetica", "bold");
   doc.setFontSize(8);
   doc.setTextColor(...MARK_GRAY);
   doc.text(origin, x, y);
-}
-
-// Texto en negrita + marca al final. Devuelve el ancho consumido.
-function textWithMark(
-  doc: jsPDF,
-  x: number,
-  y: number,
-  text: string,
-  origin?: Origin,
-  size = 9
-): number {
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(size);
-  const w = doc.getTextWidth(text);
-  doc.setTextColor(...DARK);
-  doc.text(text, x, y);
-  if (origin) markOrigin(doc, x + w + 2, y - size * 0.42, origin);
-  return w + (origin ? 10 : 0);
 }
 
 // Marca de una línea de puntos (evita dibujar fuera del margen).
@@ -307,7 +316,7 @@ function drawDataBox(doc: jsPDF, y: number, m: MeasurementWithRelations): number
   doc.setDrawColor(...LIGHT_GRAY);
   doc.roundedRect(MARGIN, y, CONTENT_W, boxH, 5, 5, "F");
 
-  type Col = { label: string; value: string; sub?: string };
+  type Col = { label: string; value: string; sub?: string; single?: boolean };
   const cols: Col[] = [
     { label: "Persona evaluada", value: p.fullName, sub: p.internalId },
     { label: "Edad", value: `${age} años` },
@@ -316,10 +325,11 @@ function drawDataBox(doc: jsPDF, y: number, m: MeasurementWithRelations): number
       label: "Estatura",
       value: `${fmtCR(m.heightCm ?? p.heightCm)} cm`,
     },
-    { label: "Fecha de medición", value: fmtDate(m.measuredAt) },
+    // Fecha en formato 24 h, en UNA línea (nunca se parte en dos renglones).
+    { label: "Fecha de medición", value: fmtDateTime(m.measuredAt), single: true },
   ];
   // La primera columna (nombre) es más ancha; el resto se reparte.
-  const nameW = 150;
+  const nameW = 138;
   const x0 = MARGIN + 12;
   const otherW = (CONTENT_W - 24 - nameW) / (cols.length - 1);
   let x = x0;
@@ -329,11 +339,14 @@ function drawDataBox(doc: jsPDF, y: number, m: MeasurementWithRelations): number
     doc.setFontSize(8);
     doc.setTextColor(...GRAY);
     doc.text(c.label, x, y + 15);
-    // Valor en negrita.
+    // Valor en negrita (la fecha se ajusta para no partirse jamás).
     doc.setFont("helvetica", "bold");
     doc.setFontSize(9);
     doc.setTextColor(...DARK);
-    const valueLines = doc.splitTextToSize(c.value, i === 0 ? nameW - 6 : otherW - 8).slice(0, 2);
+    const maxW = i === 0 ? nameW - 6 : otherW - 8;
+    const valueLines = c.single
+      ? [fitText(doc, c.value, maxW, 8)[0]]
+      : doc.splitTextToSize(c.value, maxW).slice(0, 2);
     doc.text(valueLines, x, y + 29);
     // Subdato (código interno) pequeño debajo del nombre.
     if (c.sub) {
@@ -411,7 +424,7 @@ function drawCards(doc: jsPDF, y: number, cards: CardDef[]): number {
 }
 
 // ---------------------------------------------------------------------------
-// (e) Análisis por segmentos: paneles con silueta humana y 5 recuadros.
+// (e) Análisis por segmentos: panel con silueta humana y 5 recuadros.
 // ---------------------------------------------------------------------------
 interface SegBox {
   label: string;
@@ -420,9 +433,15 @@ interface SegBox {
   side: "left-top" | "right-top" | "left-bottom" | "right-bottom" | "trunk";
 }
 
-// Silueta humana frontal simple con formas vectoriales (vista anterior):
-// cabeza, brazos abiertos y piernas; el TRONCO es el recuadro blanco central
-// con los valores, así ningún recuadro tapa el cuerpo.
+// Panel segmental con una figura humana frontal completa y reconocible:
+// cabeza, cuello, hombros, torso, brazos a los lados del cuerpo, manos,
+// cadera, dos piernas y pies, centrada en el panel. Los recuadros de brazos
+// y piernas van FUERA de la figura (a izquierda y derecha), unidos con una
+// línea fina al brazo o pierna correspondiente; el recuadro del tronco se
+// apoya sobre la parte baja del torso, sin tapar la cabeza ni los brazos.
+// DERECHA e IZQUIERDA van en una fila propia encima de la figura, sin nada
+// encima. Vista anterior: el lado DERECHO de la persona queda a la IZQUIERDA
+// del lector; los recuadros y sus valores respetan esa correspondencia.
 function drawSegmentalPanel(
   doc: jsPDF,
   x: number,
@@ -441,100 +460,160 @@ function drawSegmentalPanel(
   doc.setDrawColor(214, 216, 220);
   doc.setLineWidth(0.7);
   doc.roundedRect(x, y, w, h, 6, 6, "FD");
-  // Título del panel + marca de origen (datos del dispositivo).
+  // Título del panel (valores del equipo: sin marca de origen).
   doc.setFont("helvetica", "bold");
   doc.setFontSize(10);
   doc.setTextColor(...NAVY);
-  doc.text(opts.title, x + 12, y + 18);
-  markOrigin(doc, x + 12 + doc.getTextWidth(opts.title) + 2, y + 18 - 4, "I");
-  // Lateralidad (vista anterior): el lado DERECHO de la persona queda a la
-  // IZQUIERDA del lector; los recuadros y valores respetan esa correspondencia.
+  doc.text(opts.title, x + 12, y + 15);
+  // Fila propia de lateralidad, encima de la figura y sin nada encima.
   doc.setFont("helvetica", "bold");
   doc.setFontSize(8);
   doc.setTextColor(...GRAY);
-  doc.text("DERECHA", x + 12, y + 32);
-  doc.text("IZQUIERDA", x + w - 12, y + 32, { align: "right" });
+  doc.text("DERECHA", x + 12, y + 28);
+  doc.text("IZQUIERDA", x + w - 12, y + 28, { align: "right" });
 
   const cx = x + w / 2;
-  const topY = y + 42;
+  const figTop = y + 36; // borde superior de la cabeza
   const col = opts.silhouette;
   const trunk = opts.boxes.find((b) => b.side === "trunk");
-  const bw = 78;
+  const bw = 74;
   const bh = 34;
 
-  // Silueta: cabeza, cuello, brazos (quads) y piernas. El tronco lo ocupa el
-  // recuadro blanco con los valores del segmento.
+  // --- Figura humana frontal completa --------------------------------------
   doc.setFillColor(...col);
-  doc.circle(cx, topY + 7, 6.5, "F"); // cabeza
-  doc.rect(cx - 2.5, topY + 13, 5, 4, "F"); // cuello
-  const torsoTop = trunk ? topY + 22 : topY + 18;
-  const torsoBottom = trunk ? topY + 22 + bh : topY + 50;
-  // Brazos: desde los hombros hacia afuera y abajo.
-  polygon(doc, [
-    [cx - 24, torsoTop + 2],
-    [cx - 32, torsoTop + 5],
-    [cx - 33, torsoTop + 44],
-    [cx - 26, torsoTop + 42],
-  ], col);
-  polygon(doc, [
-    [cx + 24, torsoTop + 2],
-    [cx + 32, torsoTop + 5],
-    [cx + 33, torsoTop + 44],
-    [cx + 26, torsoTop + 42],
-  ], col);
-  // Piernas: desde la parte baja del tronco hacia abajo.
-  doc.roundedRect(cx - 11, torsoBottom - 2, 9, 42, 3.5, 3.5, "F");
-  doc.roundedRect(cx + 2, torsoBottom - 2, 9, 42, 3.5, 3.5, "F");
+  // Cabeza y cuello.
+  doc.circle(cx, figTop + 7, 7, "F");
+  doc.rect(cx - 2.5, figTop + 13.5, 5, 4.5, "F");
+  // Torso: hombros anchos, cintura y cadera.
+  polygon(
+    doc,
+    [
+      [cx - 14, figTop + 20],
+      [cx + 14, figTop + 20],
+      [cx + 15, figTop + 27],
+      [cx + 10.5, figTop + 49],
+      [cx + 12, figTop + 68],
+      [cx - 12, figTop + 68],
+      [cx - 10.5, figTop + 49],
+      [cx - 15, figTop + 27],
+    ],
+    col
+  );
+  // Brazos a los lados, ligeramente separados del cuerpo, con manos.
+  polygon(
+    doc,
+    [
+      [cx - 14, figTop + 21],
+      [cx - 8.5, figTop + 24],
+      [cx - 32, figTop + 48],
+      [cx - 38, figTop + 49],
+    ],
+    col
+  );
+  polygon(
+    doc,
+    [
+      [cx + 14, figTop + 21],
+      [cx + 8.5, figTop + 24],
+      [cx + 32, figTop + 48],
+      [cx + 38, figTop + 49],
+    ],
+    col
+  );
+  doc.circle(cx - 39.5, figTop + 52.5, 3.3, "F"); // mano del lado derecho
+  doc.circle(cx + 39.5, figTop + 52.5, 3.3, "F"); // mano del lado izquierdo
+  // Dos piernas y pies.
+  polygon(
+    doc,
+    [
+      [cx - 12, figTop + 68],
+      [cx - 4.5, figTop + 68],
+      [cx - 5.5, figTop + 101],
+      [cx - 12.5, figTop + 101],
+    ],
+    col
+  );
+  polygon(
+    doc,
+    [
+      [cx + 4.5, figTop + 68],
+      [cx + 12, figTop + 68],
+      [cx + 12.5, figTop + 101],
+      [cx + 5.5, figTop + 101],
+    ],
+    col
+  );
+  doc.roundedRect(cx - 18, figTop + 101, 13, 4.5, 2, 2, "F"); // pie derecho
+  doc.roundedRect(cx + 5, figTop + 101, 13, 4.5, 2, 2, "F"); // pie izquierdo
 
-  // Recuadros de brazos y piernas, unidos con línea fina al cuerpo.
-  const corner: Record<"left-top" | "right-top" | "left-bottom" | "right-bottom", [number, number, [number, number]]> = {
-    // [boxX, boxY, ancla del cuerpo a la que apunta la línea]
-    "left-top": [x + 10, topY - 12, [cx - 29, torsoTop + 20]],
-    "right-top": [x + w - 10 - bw, topY - 12, [cx + 29, torsoTop + 20]],
-    "left-bottom": [x + 10, topY + 58, [cx - 8, torsoBottom + 14]],
-    "right-bottom": [x + w - 10 - bw, topY + 58, [cx + 8, torsoBottom + 14]],
-  };
-  const drawBox = (bx: number, by: number, b: SegBox) => {
+  // --- Recuadros de valores --------------------------------------------------
+  // Columnas laterales pegadas a los bordes del panel (o cerca de la figura
+  // cuando el panel es ancho) para que las líneas conectoras sean cortas.
+  const leftX = Math.max(x + 8, cx - 198);
+  const rightX = Math.min(x + w - 8 - bw, cx + 124);
+  // Recuadro blanco con etiqueta arriba y valores centrados.
+  const drawValueBox = (bx: number, by: number, b: SegBox, boxW: number) => {
     doc.setFillColor(255, 255, 255);
     doc.setDrawColor(205, 207, 213);
     doc.setLineWidth(0.6);
-    doc.roundedRect(bx, by, bw, bh, 3, 3, "FD");
+    doc.roundedRect(bx, by, boxW, bh, 3, 3, "FD");
     doc.setFont("helvetica", "normal");
     doc.setFontSize(8);
     doc.setTextColor(...GRAY);
-    doc.text(b.label, bx + bw / 2, by + 12, { align: "center" });
+    doc.text(b.label, bx + boxW / 2, by + 12, { align: "center" });
     const kgText = b.kg != null ? `${fmtCR(b.kg)} kg` : "";
     const pctText = b.pct != null ? `${fmtCR(b.pct)} %` : "";
     doc.setFont("helvetica", "bold");
     doc.setTextColor(...DARK);
-    doc.setFontSize(8.5);
-    doc.text(
-      [kgText, pctText].filter(Boolean).join(" · "),
-      bx + bw / 2,
-      by + 25,
-      { align: "center" }
-    );
+    // El valor en una línea si cabe (ajustando el cuerpo, mínimo 8 pt);
+    // si no, en dos líneas (kg arriba, porcentaje abajo).
+    let size = 8.5;
+    doc.setFontSize(size);
+    const oneLine = [kgText, pctText].filter(Boolean).join(" · ");
+    while (doc.getTextWidth(oneLine) > boxW - 8 && size > 8) {
+      size -= 0.25;
+      doc.setFontSize(size);
+    }
+    if (doc.getTextWidth(oneLine) <= boxW - 8) {
+      doc.text(oneLine, bx + boxW / 2, by + 25, { align: "center" });
+    } else {
+      if (kgText) doc.text(kgText, bx + boxW / 2, by + 22, { align: "center" });
+      if (pctText) doc.text(pctText, bx + boxW / 2, by + 31, { align: "center" });
+    }
   };
-  for (const b of opts.boxes) {
-    if (b.side === "trunk") continue;
-    const [bx, by, anchor] = corner[b.side];
-    // Línea fina del borde interno del recuadro a la parte del cuerpo.
-    doc.setDrawColor(180, 182, 188);
-    doc.setLineWidth(0.5);
-    const edgeX = b.side.startsWith("left") ? bx + bw : bx;
-    const edgeY = b.side.endsWith("top") ? by + bh / 2 : by + bh / 2;
-    doc.line(edgeX, edgeY, anchor[0], anchor[1]);
-    drawBox(bx, by, b);
+  const armBoxes = opts.boxes.filter((b) => b.side.endsWith("-top"));
+  const legBoxes = opts.boxes.filter((b) => b.side.endsWith("-bottom"));
+  // Líneas conectoras primero (los recuadros van encima).
+  doc.setDrawColor(180, 182, 188);
+  doc.setLineWidth(0.5);
+  for (const b of armBoxes) {
+    const fromLeft = b.side.startsWith("left");
+    const edgeX = fromLeft ? leftX + bw : rightX;
+    doc.line(edgeX, y + 59, fromLeft ? cx - 24 : cx + 24, y + 72);
   }
-  // Tronco: recuadro blanco al centro del panel, sobre el eje del cuerpo.
+  for (const b of legBoxes) {
+    const fromLeft = b.side.startsWith("left");
+    const startX = fromLeft ? leftX + bw - 12 : rightX + 12;
+    // Sale de la parte baja del recuadro y llega por debajo del recuadro
+    // del tronco hasta la pierna correspondiente.
+    doc.line(startX, y + 122, fromLeft ? cx - 12 : cx + 12, y + 130);
+  }
+  for (const b of armBoxes) {
+    drawValueBox(b.side.startsWith("left") ? leftX : rightX, y + 42, b, bw);
+  }
+  for (const b of legBoxes) {
+    drawValueBox(b.side.startsWith("left") ? leftX : rightX, y + 88, b, bw);
+  }
+  // Tronco: recuadro blanco sobre la parte baja del torso, sin tocar la
+  // cabeza ni los brazos (terminan antes, a los costados).
   if (trunk) {
-    drawBox(cx - bw / 2, torsoTop, trunk);
+    drawValueBox(cx - 35, y + 86, trunk, 70);
   }
   // Nota al pie del panel.
   doc.setFont("helvetica", "normal");
   doc.setFontSize(8);
   doc.setTextColor(...GRAY);
-  doc.text(doc.splitTextToSize(opts.footnote, w - 24), x + 12, y + h - 10);
+  doc.text(doc.splitTextToSize(opts.footnote, w - 24), x + 12, y + h - 21);
 }
 
 function polygon(
@@ -624,7 +703,67 @@ function drawComplementary(doc: jsPDF, y: number, items: { label: string; value:
 function drawInfoBoxes(doc: jsPDF, y: number, m: MeasurementWithRelations): number {
   const w = (CONTENT_W - 10) / 2;
   const c = m.conditions;
-  const H = 74;
+
+  // Frases afirmativas de lo que se cumplió (sin dobles negaciones); lo
+  // que no se cumplió va en una línea aparte; lo no registrado se omite.
+  const met: string[] = [];
+  const notMet: string[] = [];
+  if (c) {
+    if (c.hydrated != null) {
+      if (c.hydrated) met.push("Hidratación adecuada");
+      else notMet.push("hidratación adecuada");
+    }
+    if (c.recentExercise != null) {
+      if (!c.recentExercise) met.push("Sin ejercicio reciente");
+      else notMet.push("sin ejercicio reciente");
+    }
+    if (c.recentFood != null) {
+      if (!c.recentFood) met.push("Sin alimentación reciente");
+      else notMet.push("sin alimentación reciente");
+    }
+    if (c.recentAlcohol != null) {
+      if (!c.recentAlcohol) met.push("Sin alcohol reciente");
+      else notMet.push("sin alcohol reciente");
+    }
+    if (c.voidedBladder != null) {
+      if (c.voidedBladder) met.push("Vejiga vaciada");
+      else notMet.push("vejiga vaciada");
+    }
+    if (c.edema != null) {
+      if (!c.edema) met.push("Sin edema");
+      else notMet.push("sin edema");
+    }
+    if (c.removedMetal != null) {
+      if (c.removedMetal) met.push("Metal retirado");
+      else notMet.push("metal retirado");
+    }
+    if (c.correctPosture != null) {
+      if (c.correctPosture) met.push("Postura correcta");
+      else notMet.push("postura correcta");
+    }
+    if (c.followedProtocol != null) {
+      if (c.followedProtocol) met.push("Protocolo seguido");
+      else notMet.push("protocolo seguido");
+    }
+  }
+
+  // Medir las líneas envueltas para dimensionar ambas cajas por igual.
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(8);
+  const wrap = (t: string) => doc.splitTextToSize(t, w - 22) as string[];
+  const equipoLines = [
+    `Modelo: ${m.device.manufacturer} ${m.device.model}`,
+    `Tipo de BIA: ${m.device.biaType}`,
+    `Ingreso de datos: ${dataOriginLabel(m.dataOrigin)}`,
+  ].flatMap(wrap);
+  const metLines = met.length ? wrap(met.join(" · ")) : [];
+  const notMetLines = notMet.length ? wrap(`No se cumplió: ${notMet.join(" · ")}`) : [];
+  const notesLines = c?.notes ? wrap(`Notas: ${c.notes}`) : [];
+  const quality = qualityLabel(m.qualityScore);
+  // Línea de calidad (1) + frases cumplidas + no cumplidas + notas.
+  const condCount =
+    (quality ? 1 : 0) + metLines.length + notMetLines.length + notesLines.length;
+  const H = Math.max(74, 30 + Math.max(equipoLines.length, condCount) * 10.5 + 10);
 
   // Caja izquierda: equipo y trazabilidad.
   doc.setFillColor(...LIGHT_GRAY);
@@ -637,14 +776,7 @@ function drawInfoBoxes(doc: jsPDF, y: number, m: MeasurementWithRelations): numb
   doc.setFont("helvetica", "normal");
   doc.setFontSize(8);
   doc.setTextColor(...GRAY);
-  const equipoLines = [
-    `Modelo: ${m.device.manufacturer} ${m.device.model}`,
-    `Tipo de BIA: ${m.device.biaType}`,
-    `Ingreso de datos: ${dataOriginLabel(m.dataOrigin)}`,
-  ];
-  equipoLines.forEach((l, i) =>
-    doc.text(doc.splitTextToSize(l, w - 20), MARGIN + 10, y + 30 + i * 13)
-  );
+  equipoLines.forEach((l, i) => doc.text(l, MARGIN + 10, y + 30 + i * 10.5));
 
   // Caja derecha: condiciones de medición registradas.
   const x2 = MARGIN + w + 10;
@@ -657,26 +789,28 @@ function drawInfoBoxes(doc: jsPDF, y: number, m: MeasurementWithRelations): numb
   doc.text("Condiciones de medición", x2 + 10, y + 15);
   doc.setFont("helvetica", "normal");
   doc.setFontSize(8);
-  doc.setTextColor(...GRAY);
-  const cond = [`Calidad: ${qualityLabel(m.qualityScore)}`];
-  if (c) {
-    const registered: string[] = [];
-    if (c.hydrated != null) registered.push(`Hidratado: ${c.hydrated ? "sí" : "no"}`);
-    if (c.recentExercise != null) registered.push(`Sin ejercicio reciente: ${c.recentExercise ? "no" : "sí"}`);
-    if (c.recentFood != null) registered.push(`Sin alimentación reciente: ${c.recentFood ? "no" : "sí"}`);
-    if (c.recentAlcohol != null) registered.push(`Sin alcohol reciente: ${c.recentAlcohol ? "no" : "sí"}`);
-    if (c.voidedBladder != null) registered.push(`Vejiga vaciada: ${c.voidedBladder ? "sí" : "no"}`);
-    if (c.edema != null) registered.push(`Sin edema: ${c.edema ? "no" : "sí"}`);
-    if (c.removedMetal != null) registered.push(`Metal retirado: ${c.removedMetal ? "sí" : "no"}`);
-    if (c.correctPosture != null) registered.push(`Postura correcta: ${c.correctPosture ? "sí" : "no"}`);
-    if (c.followedProtocol != null) registered.push(`Protocolo seguido: ${c.followedProtocol ? "sí" : "no"}`);
-    if (c.notes) registered.push(`Notas: ${c.notes}`);
-    cond.push(...registered);
+  let ly = y + 30;
+  if (quality) {
+    // Punto de color + frase de calidad para la persona evaluada.
+    doc.setFillColor(...qualityColor(m.qualityScore));
+    doc.circle(x2 + 13, ly - 2.5, 2.6, "F");
+    doc.setTextColor(...DARK);
+    doc.text(`Calidad: ${quality}`, x2 + 19, ly);
+    ly += 10.5;
   }
-  // Envolver todo el bloque de condiciones en líneas compactas.
-  const condText = cond.join(" · ");
-  const condLines = doc.splitTextToSize(condText, w - 20).slice(0, 4);
-  condLines.forEach((l, i) => doc.text(l, x2 + 10, y + 30 + i * 11));
+  doc.setTextColor(...GRAY);
+  metLines.forEach((l) => {
+    doc.text(l, x2 + 10, ly);
+    ly += 10.5;
+  });
+  notMetLines.forEach((l) => {
+    doc.text(l, x2 + 10, ly);
+    ly += 10.5;
+  });
+  notesLines.forEach((l) => {
+    doc.text(l, x2 + 10, ly);
+    ly += 10.5;
+  });
   return y + H + 12;
 }
 
@@ -685,19 +819,13 @@ function drawInfoBoxes(doc: jsPDF, y: number, m: MeasurementWithRelations): numb
 // ---------------------------------------------------------------------------
 function drawEquationSection(doc: jsPDF, y: number, m: MeasurementWithRelations): number {
   const eq = m.equation;
-  y = sectionHeading(doc, y, "Estimación por ecuación");
-  if (eq) {
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(8);
-    doc.setTextColor(...GRAY);
-    const eqLine = `Ecuación: ${eq.name} · ${eq.authors} (${eq.year})`;
-    doc.text(doc.splitTextToSize(eqLine, CONTENT_W), MARGIN, y + 2);
-    y += 14;
-  }
   // Filas medias (R, Xc, ángulo de fase) y calculadas; se omiten las vacías.
-  type Row = { label: string; value: string; mark: Origin };
+  // R/Xc digitados a mano = anotados por el evaluador (A); del equipo, sin
+  // marca (son valores del dispositivo).
+  type Row = { label: string; value: string; mark?: Origin };
   const rows: Row[] = [];
-  const measuredMark: Origin = m.dataOrigin === "MANUAL" ? "A" : "I";
+  const measuredMark: Origin | undefined =
+    m.dataOrigin === "MANUAL" ? "A" : undefined;
   if (m.resistanceR != null)
     rows.push({ label: "Resistencia (R)", value: `${fmtCR(m.resistanceR)} ohm`, mark: measuredMark });
   if (m.reactanceXc != null)
@@ -713,17 +841,39 @@ function drawEquationSection(doc: jsPDF, y: number, m: MeasurementWithRelations)
   if (m.calcFM != null) rows.push({ label: "Masa grasa (FM)", value: `${fmtCR(m.calcFM)} kg`, mark: "C" });
   if (m.calcFatPercent != null) rows.push({ label: "Porcentaje de grasa", value: `${fmtCR(m.calcFatPercent)} %`, mark: "C" });
   if (m.calcFFMI != null) rows.push({ label: "FFMI", value: `${fmtCR(m.calcFFMI)} kg/m²`, mark: "C" });
-  if (rows.length === 0) return y;
+  if (eq == null && rows.length === 0) return y;
+  // Nota de origen a la derecha del título: solo las excepciones presentes.
+  const marks = new Set<Origin>();
+  rows.forEach((r) => {
+    if (r.mark) marks.add(r.mark);
+  });
+  y = sectionHeading(
+    doc,
+    y,
+    "Estimación por ecuación",
+    originNoteText(rows.some((r) => !r.mark), marks)
+  );
+  // Un poco más de espacio entre el título y la línea de la ecuación.
+  let boxY = y + 6;
+  if (eq) {
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(8);
+    doc.setTextColor(...GRAY);
+    const eqLine = `Ecuación: ${eq.name} · ${eq.authors} (${eq.year})`;
+    doc.text(doc.splitTextToSize(eqLine, CONTENT_W).slice(0, 2), MARGIN, y + 8);
+    boxY = y + 22;
+  }
+  if (rows.length === 0) return boxY + 4;
 
   // Caja con las filas en dos columnas (para ocupar menos alto).
   const H = Math.ceil(rows.length / 2) * 18 + 16;
   doc.setFillColor(...LIGHT_GRAY);
   doc.setDrawColor(...LIGHT_GRAY);
-  doc.roundedRect(MARGIN, y, CONTENT_W, H, 5, 5, "F");
+  doc.roundedRect(MARGIN, boxY, CONTENT_W, H, 5, 5, "F");
   const colW = CONTENT_W / 2;
   rows.forEach((r, i) => {
     const cx = MARGIN + (i % 2) * colW + 12;
-    const cy = y + 22 + Math.floor(i / 2) * 18;
+    const cy = boxY + 22 + Math.floor(i / 2) * 18;
     doc.setFont("helvetica", "normal");
     doc.setFontSize(8);
     doc.setTextColor(...GRAY);
@@ -734,9 +884,9 @@ function drawEquationSection(doc: jsPDF, y: number, m: MeasurementWithRelations)
     doc.setTextColor(...DARK);
     const valueX = cx + colW - 58;
     doc.text(r.value, valueX, cy);
-    markOrigin(doc, valueX + doc.getTextWidth(r.value) + 2, cy - 3.5, r.mark);
+    if (r.mark) markOrigin(doc, valueX + doc.getTextWidth(r.value) + 2, cy - 3.5, r.mark);
   });
-  return y + H + 14;
+  return boxY + H + 14;
 }
 
 // Altura estimada de la sección de ecuación (para decidir el salto de página).
@@ -750,7 +900,8 @@ function equationSectionHeight(m: MeasurementWithRelations): number {
     (m.calcFM != null ? 1 : 0) +
     (m.calcFatPercent != null ? 1 : 0) +
     (m.calcFFMI != null ? 1 : 0);
-  return 18 + (eq ? 14 : 0) + Math.ceil(count / 2) * 18 + 16 + 14;
+  const boxH = count === 0 ? 0 : Math.ceil(count / 2) * 18 + 16;
+  return 18 + (eq ? 22 + boxH + 14 : 6 + boxH + 14);
 }
 
 // ---------------------------------------------------------------------------
@@ -761,7 +912,7 @@ function drawHistory(doc: jsPDF, y: number, rows: HistoryRow[]): number {
     doc,
     y,
     "Historial",
-    "Últimas 6 evaluaciones, hasta la actual"
+    "Últimas 6 evaluaciones, hasta la de este reporte"
   );
   // Tabla: fecha, peso, masa musculoesquelética, masa grasa, % grasa.
   const headers = ["Fecha", "Peso", "Masa musculoesquelética", "Masa grasa", "% de grasa"];
@@ -771,7 +922,9 @@ function drawHistory(doc: jsPDF, y: number, rows: HistoryRow[]): number {
   doc.setFontSize(8);
   doc.setTextColor(...NAVY);
   headers.forEach((h, i) => {
-    if (i === 0) doc.text(h, colX[i], y + 9);
+    // Encabezados alineados igual que sus valores: todo a la derecha salvo
+    // la fecha (izquierda, con el mismo desplazamiento que sus valores).
+    if (i === 0) doc.text(h, colX[i] + 4, y + 9);
     else doc.text(h, colX[i], y + 9, { align: "right" });
   });
   doc.setDrawColor(...NAVY);
@@ -817,7 +970,9 @@ function drawHistory(doc: jsPDF, y: number, rows: HistoryRow[]): number {
   return y + chartH + 10;
 }
 
-// Gráfico de líneas simple: eje, línea, puntos y valor sobre cada punto.
+// Gráfico de líneas simple: eje, línea, puntos y su valor. Sin números en
+// los ejes (el valor exacto acompaña a cada punto) y con un rango vertical
+// mínimo de ±2 alrededor de los datos, para no exagerar cambios pequeños.
 function drawLineChart(
   doc: jsPDF,
   x: number,
@@ -847,22 +1002,24 @@ function drawLineChart(
     doc.text("Sin datos suficientes para graficar.", x + 8, y + h / 2);
     return;
   }
+  // Rango con margen mínimo de ±2 (kg o puntos porcentuales) alrededor de
+  // los datos: los cambios pequeños se ven pequeños.
   const allValues = pts.map((p) => p.v);
-  const min = Math.min(...allValues);
-  const max = Math.max(...allValues);
-  const span = max - min || 1;
+  const lo = Math.min(...allValues) - 2;
+  const hi = Math.max(...allValues) + 2;
+  const span = hi - lo;
   const top = y + 22;
-  const bottom = y + h - 20;
-  const left = x + 34;
-  const right = x + w - 10;
+  const bottom = y + h - 16;
+  const left = x + 14;
+  const right = x + w - 12;
   const n = values.length;
   const px = (i: number) => left + (n === 1 ? 0 : ((right - left) * i) / (n - 1));
-  const py = (v: number) => bottom - ((bottom - top) * (v - min)) / span;
-  // Ejes.
+  const py = (v: number) => bottom - ((bottom - top) * (v - lo)) / span;
+  // Ejes (sin números: el valor exacto acompaña a cada punto).
   doc.setDrawColor(200, 202, 208);
   doc.setLineWidth(0.5);
-  doc.line(left - 4, bottom, right, bottom);
-  doc.line(left - 4, bottom, left - 4, top - 4);
+  doc.line(left - 6, bottom, right, bottom);
+  doc.line(left - 6, bottom, left - 6, top - 4);
   // Línea de la serie.
   doc.setDrawColor(...color);
   doc.setLineWidth(1.1);
@@ -871,20 +1028,23 @@ function drawLineChart(
     const prev = pts[k - 1];
     doc.line(px(prev.i), py(prev.v), px(p.i), py(p.v));
   });
-  // Puntos y valor encima.
-  pts.forEach((p) => {
+  // Puntos y su valor. En un mínimo local (la línea pasa por encima del
+  // punto) la etiqueta va DEBAJO para no montarse con la línea.
+  pts.forEach((p, k) => {
     doc.setFillColor(...color);
     doc.circle(px(p.i), py(p.v), 1.7, "F");
+    const prev = pts[k - 1];
+    const next = pts[k + 1];
+    const isLocalMin =
+      (prev === undefined || prev.v > p.v) && (next === undefined || next.v > p.v);
     doc.setFont("helvetica", "normal");
     doc.setFontSize(8);
-    doc.setTextColor(...GRAY);
+    doc.setTextColor(...DARK);
     const label = asPercent ? `${fmtCR(p.v)} %` : fmtCR(p.v);
-    doc.text(label, px(p.i), py(p.v) - 5, { align: "center" });
+    doc.text(label, px(p.i), isLocalMin ? py(p.v) + 12 : py(p.v) - 6, {
+      align: "center",
+    });
   });
-  // Escala mínima y máxima a la izquierda.
-  doc.setFontSize(8);
-  doc.text(fmtCR(min), x + 4, bottom + 3);
-  doc.text(fmtCR(max), x + 4, top);
 }
 
 // Altura estimada del historial (para el salto de página).
@@ -902,15 +1062,19 @@ function drawFooters(doc: jsPDF, generatedAt: Date): void {
     doc.setFont("helvetica", "normal");
     doc.setFontSize(8);
     doc.setTextColor(...GRAY);
+    // Aviso en dos líneas con interlineado holgado; la leyenda y el número
+    // de página van más abajo, sin montarse entre sí.
     const footerLines = doc
       .splitTextToSize(FOOTER_TEXT, CONTENT_W)
       .slice(0, 2);
-    doc.text(footerLines, MARGIN, PAGE_H - 52);
-    doc.text(ORIGIN_LEGEND, MARGIN, PAGE_H - 36);
+    footerLines.forEach((l: string, k: number) =>
+      doc.text(l, MARGIN, PAGE_H - 64 + k * 10.5)
+    );
+    doc.text(ORIGIN_LEGEND, MARGIN, PAGE_H - 37);
     doc.text(
-      `Página ${i} de ${pages} · Generado ${fmtDate(generatedAt)} · CEDERSA`,
+      `Página ${i} de ${pages} · Generado ${fmtDateTime(generatedAt)} · CEDERSA`,
       PAGE_W - MARGIN,
-      PAGE_H - 22,
+      PAGE_H - 18,
       { align: "right" }
     );
   }
@@ -934,8 +1098,10 @@ export function generateMeasurementPdf(
   y = drawTitle(doc, y);
   y = drawDataBox(doc, y, m);
 
-  // (d) Resumen corporal: tarjetas solo con lo que existe.
-  const originOfWeight: Origin = m.dataOrigin === "MANUAL" ? "A" : "I";
+  // (d) Resumen corporal: tarjetas solo con lo que existe. Los valores del
+  // equipo van sin marca; solo se marcan las excepciones (C/A).
+  const originOfWeight: Origin | undefined =
+    m.dataOrigin === "MANUAL" ? "A" : undefined;
   const cards: CardDef[] = [];
   if (m.weightKg != null) {
     const h = m.heightCm ?? p.heightCm;
@@ -956,7 +1122,6 @@ export function generateMeasurementPdf(
       label: "Masa musculoesquelética",
       value: fmtCR(smm),
       unit: "kg",
-      mark: "I",
       bar: "navy",
     });
   }
@@ -965,16 +1130,14 @@ export function generateMeasurementPdf(
       label: "Masa grasa corporal",
       value: fmtCR(eff.fm),
       unit: "kg",
-      mark: eff.fmSource === "Ecuación" ? "C" : "I",
+      mark: eff.fmSource === "Ecuación" ? "C" : undefined,
       subline:
         eff.fatPercent != null
           ? `% de grasa ${fmtCR(eff.fatPercent)} %`
           : undefined,
       subMark:
-        eff.fatPercent != null
-          ? eff.fatPercentSource === "Ecuación"
-            ? "C"
-            : "I"
+        eff.fatPercent != null && eff.fatPercentSource === "Ecuación"
+          ? "C"
           : undefined,
       bar: "orange",
     });
@@ -989,13 +1152,13 @@ export function generateMeasurementPdf(
       label: "Agua corporal total",
       value: fmtCR(tbw),
       unit: "L",
-      mark: m.inbodyTBW != null ? "I" : "C",
+      mark: m.inbodyTBW != null ? undefined : "C",
       subline: intraExtra,
       bar: "navy",
     });
   }
   if (cards.length > 0) {
-    y = sectionHeading(doc, y, "Resumen corporal", originsNote(eff, cards));
+    y = sectionHeading(doc, y, "Resumen corporal", cardsOriginNote(cards));
     y = drawCards(doc, y, cards);
   } else {
     y = sectionHeading(doc, y, "Resumen corporal");
@@ -1035,7 +1198,7 @@ export function generateMeasurementPdf(
       "Análisis por segmentos corporales",
       "Vista anterior · Lateralidad de la persona evaluada"
     );
-    const panelH = 176;
+    const panelH = 180;
     if (leanBoxes.length > 0 && fatBoxes.length > 0) {
       const w = (CONTENT_W - 10) / 2;
       drawSegmentalPanel(doc, MARGIN, y, w, panelH, {
@@ -1073,45 +1236,53 @@ export function generateMeasurementPdf(
     y += panelH + 12;
   }
 
-  // (f) Indicadores complementarios.
+  // (f) Indicadores complementarios (solo se marcan las excepciones).
   const comp: { label: string; value: string; mark?: Origin }[] = [];
   if (eff.ffm != null) {
     comp.push({
       label: "Masa libre de grasa",
       value: `${fmtCR(eff.ffm)} kg`,
-      mark: eff.ffmSource === "Ecuación" ? "C" : "I",
+      mark: eff.ffmSource === "Ecuación" ? "C" : undefined,
     });
   }
   if (decoded?.softLeanMassKg != null) {
     comp.push({
       label: "Masa magra blanda",
       value: `${fmtCR(decoded.softLeanMassKg)} kg`,
-      mark: "I",
     });
   }
   if (decoded?.bmrKcal != null) {
     comp.push({
       label: "Metabolismo basal",
       value: `${fmtInt(decoded.bmrKcal)} kcal/día`,
-      mark: "I",
     });
   }
   if (decoded?.whr != null) {
     comp.push({
       label: "Índice cintura-cadera",
       value: fmtCR(decoded.whr, 2),
-      mark: "I",
     });
   }
   if (m.inbodyVisceralFat != null) {
+    // El InBody 230 no la entrega por USB: si está, la anotó el evaluador;
+    // en importaciones viene del archivo (valor del equipo, sin marca).
     comp.push({
       label: "Grasa visceral",
       value: `Nivel ${fmtInt(m.inbodyVisceralFat)}`,
-      mark: m.dataOrigin === "USB" || m.dataOrigin === "MANUAL" ? "A" : "I",
+      mark: m.dataOrigin === "USB" || m.dataOrigin === "MANUAL" ? "A" : undefined,
     });
   }
   if (comp.length > 0) {
-    y = sectionHeading(doc, y, "Indicadores complementarios");
+    const compMarks = new Set<Origin>();
+    comp.forEach((it) => {
+      if (it.mark) compMarks.add(it.mark);
+    });
+    y = sectionHeading(
+      doc,
+      y,
+      "Indicadores complementarios",
+      originNoteText(comp.some((it) => !it.mark), compMarks)
+    );
     y = drawComplementary(doc, y, comp);
   }
 
@@ -1148,28 +1319,33 @@ export function generateMeasurementPdf(
   return Buffer.from(doc.output("arraybuffer"));
 }
 
-// Nota de origen del resumen (a la derecha del título, en gris): resume de
-// dónde vienen los valores mostrados.
-function originsNote(eff: EffectiveLite, cards: CardDef[]): string | undefined {
-  const origins = new Set<Origin>();
-  for (const c of cards) {
-    if (c.mark) origins.add(c.mark);
-    if (c.subMark) origins.add(c.subMark);
-  }
-  if (origins.size === 0) return undefined;
-  const names: Record<Origin, string> = {
-    I: "InBody",
-    C: "Calculado",
-    A: "Anotado por el evaluador",
-  };
-  const list = Array.from(origins)
-    .map((o) => names[o])
-    .join(" y ");
-  return `Origen: ${list}`;
+// Nota "Origen:" de una sección (a la derecha del título, en gris): los
+// valores del equipo van sin marca, así que la nota solo menciona las
+// excepciones presentes en esa sección.
+function originNoteText(
+  hasDeviceValues: boolean,
+  marks: Set<Origin>
+): string | undefined {
+  if (marks.size === 0) return undefined;
+  const parts: string[] = [];
+  if (marks.has("C")) parts.push("C = calculado por la app");
+  if (marks.has("A")) parts.push("A = anotado por el evaluador");
+  return hasDeviceValues
+    ? `Origen: valores del equipo salvo ${parts.join(" · ")}`
+    : `Origen: ${parts.join(" · ")}`;
 }
 
-type EffectiveLite = {
-  ffmSource: CompositionSource | null;
-  fmSource: CompositionSource | null;
-  fatPercentSource: CompositionSource | null;
-};
+// Nota de origen del resumen corporal a partir de sus tarjetas.
+function cardsOriginNote(cards: CardDef[]): string | undefined {
+  const marks = new Set<Origin>();
+  let hasDevice = false;
+  for (const c of cards) {
+    if (c.mark) marks.add(c.mark);
+    else hasDevice = true;
+    if (c.subline) {
+      if (c.subMark) marks.add(c.subMark);
+      else hasDevice = true;
+    }
+  }
+  return originNoteText(hasDevice, marks);
+}

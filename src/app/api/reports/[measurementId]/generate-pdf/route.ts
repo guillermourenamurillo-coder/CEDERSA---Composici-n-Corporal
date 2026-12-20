@@ -51,9 +51,14 @@ export async function POST(
   }
 
   // Historial para la página 2 del reporte: evaluaciones no reemplazadas de
-  // esta persona, en orden cronológico (el PDF muestra las últimas 6).
+  // esta persona HASTA la medición del reporte (nunca posteriores a ella),
+  // en orden cronológico (el PDF muestra las últimas 6).
   const historyRaw = await db.measurement.findMany({
-    where: { participantId: measurement.participantId, superseded: false },
+    where: {
+      participantId: measurement.participantId,
+      superseded: false,
+      measuredAt: { lte: measurement.measuredAt },
+    },
     orderBy: { measuredAt: "asc" },
     select: {
       id: true,

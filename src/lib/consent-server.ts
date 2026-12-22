@@ -95,6 +95,9 @@ export interface MyConsentState {
   needsServiceConsent: boolean;
   service: ConsentStateDTO | null;
   research: ConsentStateDTO | null;
+  // Estado EFECTIVO del consentimiento CORREO (cuenta + ficha vinculada).
+  // Lleva el nombre inglés como service/research: es el estado de la cuenta.
+  email: ConsentStateDTO | null;
   participantId: string | null;
 }
 
@@ -175,14 +178,17 @@ export async function effectiveParticipantConsent(
 export interface ParticipantConsentStates {
   servicio: ConsentStateDTO | null;
   investigacion: ConsentStateDTO | null;
+  correo: ConsentStateDTO | null;
 }
 
-// Estados efectivos (SERVICIO e INVESTIGACION) de varias fichas en una sola
-// consulta: para cada ficha, el registro más reciente entre la propia ficha y
-// su cuenta vinculada. Lo usa GET /api/participants para pintar el estado
-// vigente en la ficha y para que "Nueva evaluación" avise si falta el
-// consentimiento de servicio. (El historial de consentimientos es pequeño:
-// un registro por decisión; el orden ascendente hace que el último gane.)
+// Estados efectivos (SERVICIO, INVESTIGACION y CORREO) de varias fichas en
+// una sola consulta: para cada ficha, el registro más reciente entre la
+// propia ficha y su cuenta vinculada. Lo usa GET /api/participants para
+// pintar el estado vigente en la ficha, para que "Nueva evaluación" avise si
+// falta el consentimiento de servicio y para habilitar/deshabilitar el envío
+// del reporte por correo (Reportes y pantalla final). (El historial de
+// consentimientos es pequeño: un registro por decisión; el orden ascendente
+// hace que el último gane.)
 export async function effectiveConsentStatesForParticipants(
   participants: {
     id: string;
@@ -261,9 +267,35 @@ export async function effectiveConsentStatesForParticipants(
     out.set(p.id, {
       servicio: pick("SERVICIO"),
       investigacion: pick("INVESTIGACION"),
+      correo: pick("CORREO"),
     });
   }
   return out;
+}
+
+// Estado EFECTIVO del consentimiento CORREO de una cuenta: el registro más
+// reciente entre la propia cuenta (userId) y su ficha vinculada. A diferencia
+// del de investigación, no hay equivalente de consentDataUse: sin registros
+// no hay consentimiento.
+export async function effectiveEmailConsent(
+  userId: string,
+  participant?: { id: string } | null
+): Promise<ConsentStateDTO | null> {
+  const p =
+    participant !== undefined
+      ? participant
+      : await linkedParticipant(userId).then((f) =>
+          f ? { id: f.id } : null
+        );
+  const [accountRecord, fichaRecord] = await Promise.all([
+    latestUserConsent(userId, "CORREO"),
+    p ? latestParticipantConsent(p.id, "CORREO") : Promise.resolve(null),
+  ]);
+  const effective =
+    accountRecord && fichaRecord
+      ? newerConsentRecord(accountRecord, fichaRecord)
+      : accountRecord ?? fichaRecord;
+  return effective ? toState(effective) : null;
 }
 
 // Estado de consentimientos de la cuenta autenticada (para /api/me/consent).
@@ -273,6 +305,7 @@ export async function getMyConsentState(userId: string): Promise<MyConsentState>
     linkedParticipant(userId),
   ]);
   const research = await effectiveResearchConsent(userId, participant);
+  const email = await effectiveEmailConsent(userId, participant);
   return {
     textVersion: CONSENT_VERSION,
     // Solo cuenta como vigente un SERVICIO otorgado de la versión actual.
@@ -280,6 +313,8 @@ export async function getMyConsentState(userId: string): Promise<MyConsentState>
     service: service ? toState(service) : null,
     // Estado EFECTIVO de investigación (cuenta + ficha vinculada).
     research,
+    // Estado EFECTIVO del consentimiento CORREO (cuenta + ficha vinculada).
+    email,
     participantId: participant?.id ?? null,
   };
 }

@@ -34,13 +34,14 @@ export async function GET() {
       },
     },
   });
-  // Estados efectivos (SERVICIO e INVESTIGACIÓN) de cada ficha, incluyendo
-  // el consentimiento electrónico de la cuenta vinculada.
+  // Estados efectivos (SERVICIO, INVESTIGACIÓN y CORREO) de cada ficha,
+  // incluyendo el consentimiento electrónico de la cuenta vinculada.
   const states = await effectiveConsentStatesForParticipants(participants);
   return Response.json(
     participants.map((p) => ({
       ...p,
-      consentState: states.get(p.id) ?? { servicio: null, investigacion: null },
+      consentState:
+        states.get(p.id) ?? { servicio: null, investigacion: null, correo: null },
     }))
   );
 }
@@ -78,6 +79,10 @@ export async function POST(req: NextRequest) {
   // en papel (folio o número).
   const serviceConsentRef =
     typeof body.serviceConsentRef === "string" ? body.serviceConsentRef.trim() : "";
+  // Referencia opcional del formulario de consentimiento CORREO (envío de
+  // resultados por correo) firmado en papel.
+  const emailConsentRef =
+    typeof body.emailConsentRef === "string" ? body.emailConsentRef.trim() : "";
   // linkedUserId: vínculo explícito elegido por el personal en el formulario.
   // Sin auto-vinculación por correo (privacidad): el email es solo dato de contacto.
   let linkedUserId: string | null = null;
@@ -160,6 +165,24 @@ export async function POST(req: NextRequest) {
       user.id,
       "CONSENT",
       `Consentimiento SERVICIO otorgado en la ficha ${created.internalId} (papel)`
+    );
+  }
+
+  // Consentimiento CORREO (envío de resultados por correo) firmado en papel:
+  // mismo tratamiento que el de servicio — append-only y con referencia.
+  if (body.emailConsentPaper === true) {
+    await recordConsent({
+      kind: "CORREO",
+      granted: true,
+      method: "PAPEL",
+      participantId: created.id,
+      recordedById: user.id,
+      notes: emailConsentRef || null,
+    });
+    await logAction(
+      user.id,
+      "CONSENT",
+      `Consentimiento CORREO otorgado en la ficha ${created.internalId} (papel)`
     );
   }
 

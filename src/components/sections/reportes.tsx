@@ -24,6 +24,7 @@ import { toast } from "sonner";
 import { FileText, Download, Loader2, ExternalLink, FileDown, ChevronLeft, ChevronRight, TriangleAlert } from "lucide-react";
 import { AccessRestricted } from "@/components/access-restricted";
 import { fmt, fmtDate, QualityBadge } from "./_shared";
+import { SendEmailButton } from "@/components/send-email-button";
 import {
   missingReportFields,
   reportGapsWarning,
@@ -49,7 +50,17 @@ interface Measurement {
   inbodyVisceralFat?: number | null;
   inbodyRawJson?: string | null;
   equationId?: string | null;
-  participant: { internalId: string; fullName: string };
+  participant: {
+    internalId: string;
+    fullName: string;
+    // Correo y estado de consentimiento CORREO de la ficha (para el botón
+    // de envío por correo; el destinatario real lo resuelve el servidor
+    // desde la base de datos).
+    email?: string | null;
+    consentState?: {
+      correo: { granted: boolean } | null;
+    } | null;
+  };
   device: { manufacturer: string; model: string };
 }
 
@@ -225,19 +236,33 @@ function ReportesInner() {
                       </TableCell>
                       <TableCell><QualityBadge score={m.qualityScore} /></TableCell>
                       <TableCell className="text-right">
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => generatePdf(m)}
-                          disabled={generatingId === m.id}
-                        >
-                          {generatingId === m.id ? (
-                            <Loader2 className="w-4 h-4 mr-1 animate-spin" />
-                          ) : (
-                            <FileDown className="w-4 h-4 mr-1" />
-                          )}
-                          PDF
-                        </Button>
+                        <div className="flex items-start justify-end gap-3">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => generatePdf(m)}
+                            disabled={generatingId === m.id}
+                          >
+                            {generatingId === m.id ? (
+                              <Loader2 className="w-4 h-4 mr-1 animate-spin" />
+                            ) : (
+                              <FileDown className="w-4 h-4 mr-1" />
+                            )}
+                            PDF
+                          </Button>
+                          {/* Envío del reporte al correo de la ficha (misma
+                              validación del servidor: correo + consentimiento
+                              CORREO + SMTP). */}
+                          <SendEmailButton
+                            measurementId={m.id}
+                            participantName={m.participant.fullName}
+                            participantEmail={m.participant.email ?? null}
+                            correoConsented={
+                              m.participant.consentState?.correo?.granted ?? false
+                            }
+                            withAtajo={false}
+                          />
+                        </div>
                       </TableCell>
                     </TableRow>
                     );

@@ -5,6 +5,7 @@ import { getAppSession, forbiddenResponse, unauthorizedResponse } from "@/lib/pe
 import { equationIncompatibilityReason, type ExcludeReason } from "@/lib/equations/selector";
 import { ageAt } from "@/lib/age";
 import { parseMeasurementBody } from "@/lib/measurements/validate";
+import { effectiveConsentStatesForParticipants } from "@/lib/consent-server";
 
 export async function GET(req: NextRequest) {
   const user = await getAppSession();
@@ -40,8 +41,23 @@ export async function GET(req: NextRequest) {
       take: pageSize,
     }),
   ]);
+  // Estado efectivo de consentimientos (incluye CORREO) de las fichas de la
+  // página: habilita o deshabilita el botón de envío por correo de Reportes.
+  const consentStates = await effectiveConsentStatesForParticipants(
+    measurements.map((m) => m.participant)
+  );
   return Response.json({
-    measurements,
+    measurements: measurements.map((m) => ({
+      ...m,
+      participant: {
+        ...m.participant,
+        consentState: consentStates.get(m.participant.id) ?? {
+          servicio: null,
+          investigacion: null,
+          correo: null,
+        },
+      },
+    })),
     total,
     page,
     pageSize,

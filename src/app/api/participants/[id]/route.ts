@@ -51,11 +51,18 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
   // en papel (folio o número).
   const serviceConsentRef =
     typeof body.serviceConsentRef === "string" ? body.serviceConsentRef.trim() : "";
+  // Referencia opcional del formulario de consentimiento CORREO (envío de
+  // resultados por correo) firmado en papel.
+  const emailConsentRef =
+    typeof body.emailConsentRef === "string" ? body.emailConsentRef.trim() : "";
   // Estado efectivo de SERVICIO de la ficha ANTES del guardado (ficha +
   // cuenta vinculada): es el que decide si la casilla de papel cambia el
   // estado y hay que registrar un nuevo ConsentRecord.
   const serviceBefore = await effectiveParticipantConsent(existing, "SERVICIO");
   const serviceGrantedBefore = serviceBefore?.granted ?? false;
+  // Estado efectivo de CORREO antes del guardado (misma lógica).
+  const emailBefore = await effectiveParticipantConsent(existing, "CORREO");
+  const emailGrantedBefore = emailBefore?.granted ?? false;
 
   // Email: validar unicidad si cambia
   const newEmail =
@@ -178,6 +185,30 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
       "CONSENT",
       `Consentimiento SERVICIO ${
         body.serviceConsentPaper ? "otorgado" : "retirado"
+      } en la ficha ${updated.internalId} (papel)`
+    );
+  }
+
+  // Consentimiento CORREO (envío de resultados por correo) firmado en papel:
+  // misma lógica que SERVICIO — se compara con el estado EFECTIVO (ficha +
+  // cuenta vinculada) y se crea un registro PAPEL solo si cambia. Append-only.
+  const emailChanged =
+    body.emailConsentPaper !== undefined &&
+    !!body.emailConsentPaper !== emailGrantedBefore;
+  if (emailChanged) {
+    await recordConsent({
+      kind: "CORREO",
+      granted: !!body.emailConsentPaper,
+      method: "PAPEL",
+      participantId: id,
+      recordedById: user.id,
+      notes: emailConsentRef || null,
+    });
+    await logAction(
+      user.id,
+      "CONSENT",
+      `Consentimiento CORREO ${
+        body.emailConsentPaper ? "otorgado" : "retirado"
       } en la ficha ${updated.internalId} (papel)`
     );
   }

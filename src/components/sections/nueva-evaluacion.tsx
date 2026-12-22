@@ -62,6 +62,8 @@ import {
 } from "@/lib/report/device-profiles";
 import { QualityBadge, InBodyBadge, CalculatedBadge, fmt } from "./_shared";
 import { InBodyUsbPanel, type InBodyUsbResult } from "./inbody-usb-panel";
+import { SendEmailButton } from "@/components/send-email-button";
+import { ClipboardCheck } from "lucide-react";
 
 interface Participant {
   id: string;
@@ -72,10 +74,13 @@ interface Participant {
   heightCm: number;
   populationCategory: string | null;
   isAthlete: boolean;
+  // Correo de contacto de la ficha (destinatario del reporte por correo).
+  email: string | null;
   // Estado efectivo de consentimientos de la ficha (ficha + cuenta vinculada).
   consentState?: {
     servicio: { granted: boolean } | null;
     investigacion: { granted: boolean } | null;
+    correo: { granted: boolean } | null;
   } | null;
 }
 
@@ -202,6 +207,9 @@ function NuevaEvaluacionInner() {
   const [selection, setSelection] = useState<SelectionResult | null>(null);
   const [preview, setPreview] = useState<any>(null);
   const [savedId, setSavedId] = useState<string | null>(null);
+  // Guardado en curso: deshabilita "Guardar evaluación" (y cualquier
+  // "Siguiente") mientras dura la petición, para impedir el doble guardado.
+  const [saving, setSaving] = useState(false);
   // Campos JSON extendidos que entrega el panel USB (se guardan aparte del resto de `bia`).
   const [usbExtras, setUsbExtras] = useState<{
     inbodySegmentalLean: string | null;
@@ -272,7 +280,10 @@ function NuevaEvaluacionInner() {
       return !cur || devicesArr.some((d) => d.id === cur) ? cur : "";
     });
     setShowDeviceSelect(false);
-  }, [dataOrigin, devices]);
+    // deviceId entra en las dependencias para que el reinicio del formulario
+    // ("Nueva evaluación", que deja el selector vacío) vuelva a preseleccionar
+    // el dispositivo único. La función es idempotente: no hay bucle.
+  }, [dataOrigin, devices, deviceId]);
 
   // Frecuencia de la medición a partir del dispositivo elegido: si el equipo
   // mide a una sola frecuencia, el campo se llena con ella; si es
@@ -486,6 +497,11 @@ function NuevaEvaluacionInner() {
   }
 
   async function save() {
+    // Doble guardado: si ya se guardó (o hay un guardado en curso), esta
+    // función no hace nada. La pantalla final solo se alcanza una vez y el
+    // botón queda deshabilitado; esto cubre además rellamadas accidentales
+    // (p. ej. doble clic antes del repintado o Enter en el diálogo).
+    if (savedId || saving) return;
     if (!participant || !deviceId) {
       toast.error("Faltan datos obligatorios");
       return;
@@ -526,6 +542,7 @@ function NuevaEvaluacionInner() {
       },
     };
     try {
+      setSaving(true);
       const r = await fetch("/api/measurements", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -539,17 +556,59 @@ function NuevaEvaluacionInner() {
       setSavedId(saved.id);
       setPreview(saved);
       // Pantalla final: tras guardar se muestra "Evaluación registrada" con
-      // el botón de descarga del reporte y el aviso de campos faltantes.
+      // el botón de descarga del reporte, el de envío por correo y el aviso
+      // de campos faltantes.
       setStep(6);
       toast.success("Evaluación guardada con trazabilidad");
     } catch (e: any) {
       toast.error(e.message);
+    } finally {
+      setSaving(false);
     }
+  }
+
+  // Reinicia el formulario completo para una evaluación nueva: participa-
+  // cipante, dispositivo, condiciones, bioimpedancia, ecuación y pantalla
+  // final. Lo llama el botón "Nueva evaluación" de la pantalla final (ahí ya
+  // no se puede guardar dos veces: Anterior está oculto y save() es no-op).
+  function resetForm() {
+    setStep(0);
+    setParticipantId("");
+    selectParticipant(null);
+    setDeviceId("");
+    setDataOrigin("MANUAL");
+    setChecklist({});
+    setQualityNotes("");
+    setBia({
+      weightKg: "",
+      heightCm: "",
+      resistanceR: "",
+      reactanceXc: "",
+      impedanceZ: "",
+      phaseAngleDeg: "",
+      frequencyKHz: "",
+      inbodyMuscleMass: "",
+      inbodyFatMass: "",
+      inbodyFatPercent: "",
+      inbodyVisceralFat: "",
+      inbodyTBW: "",
+      inbodyECW: "",
+      inbodyICW: "",
+    });
+    setEquationId("");
+    setSelection(null);
+    setPreview(null);
+    setSavedId(null);
+    setUsbExtras(null);
+    setUsbMeasuredAt(null);
+    setConfirmSkipVisceral(false);
+    frequencyEditedRef.current = false;
   }
 
   // Guardar evaluación: por USB con la grasa visceral vacía se pide
   // confirmación antes de guardar; en cualquier otro caso, igual que hoy.
   function attemptSave() {
+    if (savedId || saving) return;
     if (dataOrigin === "USB" && bia.inbodyVisceralFat.trim() === "") {
       setConfirmSkipVisceral(true);
       return;
@@ -598,8 +657,9 @@ function NuevaEvaluacionInner() {
       fetchSelection();
     }
     if (step === 5) {
+      // Guardar: la pantalla final la pone save() si todo salió bien (si
+      // falla, se queda en este paso con el error; nunca se avanza sin id).
       save();
-      setStep(6);
       return;
     }
     setStep((s) => Math.min(s + 1, STEPS.length - 1));
@@ -1146,8 +1206,14 @@ function NuevaEvaluacionInner() {
           <CardContent className="space-y-3">
             {savedId && (
               <div className="text-sm">
+                {/* Continuar con otra persona: reinicia el formulario. En esta
+                    pantalla ya no se puede volver (Anterior oculto) ni volver
+                    a guardar (save() es no-op con savedId). */}
+                <Button size="sm" className="mt-3" onClick={resetForm}>
+                  <ClipboardCheck className="w-4 h-4 mr-2" /> Nueva evaluación
+                </Button>
                 <div><strong>ID de medición:</strong> <code className="bg-muted px-1.5 py-0.5 rounded text-xs">{savedId}</code></div>
-                <div className="mt-3 flex gap-2 flex-wrap">
+                <div className="mt-3 flex gap-3 flex-wrap items-start">
                   <Button size="sm" onClick={downloadSavedPdf} disabled={downloadingPdf}>
                     {downloadingPdf ? (
                       <Loader2 className="w-4 h-4 mr-2 animate-spin" />
@@ -1156,6 +1222,17 @@ function NuevaEvaluacionInner() {
                     )}
                     Descargar PDF
                   </Button>
+                  {/* Envío del mismo PDF al correo de la ficha (requiere correo,
+                      consentimiento CORREO y SMTP). Deshabilitado con
+                      explicación y atajo a la ficha si falta algo. */}
+                  <SendEmailButton
+                    measurementId={savedId}
+                    participantName={participant?.fullName || ""}
+                    participantEmail={participant?.email ?? null}
+                    correoConsented={
+                      participant?.consentState?.correo?.granted ?? false
+                    }
+                  />
                   <Button size="sm" variant="outline" onClick={() => setSection("evolucion")}>
                     Ver evolución del participante
                   </Button>
@@ -1202,18 +1279,34 @@ function NuevaEvaluacionInner() {
         </AlertDialogContent>
       </AlertDialog>
 
-      {/* Controles */}
+      {/* Controles: en la pantalla final no hay navegación hacia atrás (el
+          guardado ya ocurrió y volver expondría un segundo guardado); queda
+          el botón "Nueva evaluación" dentro de la tarjeta. */}
       <div className="flex items-center justify-between pt-2">
-        <Button variant="outline" onClick={prev} disabled={step === 0}>
-          <ArrowLeft className="w-4 h-4 mr-2" /> Anterior
-        </Button>
+        {step < 6 ? (
+          <Button variant="outline" onClick={prev} disabled={step === 0 || saving}>
+            <ArrowLeft className="w-4 h-4 mr-2" /> Anterior
+          </Button>
+        ) : (
+          <span />
+        )}
         {step < 5 ? (
-          <Button onClick={next}>
-            Siguiente <ArrowRight className="w-4 h-4 ml-2" />
+          <Button onClick={next} disabled={saving}>
+            {saving ? (
+              <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+            ) : (
+              <ArrowRight className="w-4 h-4 ml-0 mr-2" />
+            )}
+            Siguiente
           </Button>
         ) : step === 5 ? (
-          <Button onClick={attemptSave}>
-            <Save className="w-4 h-4 mr-2" /> Guardar evaluación
+          <Button onClick={attemptSave} disabled={saving || !!savedId}>
+            {saving ? (
+              <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+            ) : (
+              <Save className="w-4 h-4 mr-2" />
+            )}
+            {savedId ? "Evaluación ya guardada" : "Guardar evaluación"}
           </Button>
         ) : null}
       </div>

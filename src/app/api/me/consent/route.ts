@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { getAppSession, unauthorizedResponse, logAction } from "@/lib/permissions";
 import { CONSENT_VERSION } from "@/lib/consent";
 import {
+  effectiveEmailConsent,
   effectiveResearchConsent,
   getMyConsentState,
   hasCurrentServiceConsent,
@@ -20,7 +21,7 @@ export async function GET() {
 }
 
 // POST /api/me/consent — registra consentimientos con método ELECTRÓNICO.
-// body: { serviceConsent?: boolean, researchConsent?: boolean }
+// body: { serviceConsent?: boolean, researchConsent?: boolean, emailConsent?: boolean }
 // - SERVICIO: obligatorio para usar la aplicación; si se envía, debe ser true
 //   (retirarlo no es posible por esta vía y bloquea el uso del servicio).
 // - INVESTIGACION: opcional; otorgar/retirar crea un registro nuevo y
@@ -34,6 +35,7 @@ export async function POST(req: NextRequest) {
   const body = await req.json().catch(() => ({}));
   const serviceConsent = body.serviceConsent;
   const researchConsent = body.researchConsent;
+  const emailConsent = body.emailConsent;
 
   if (
     serviceConsent !== undefined &&
@@ -55,6 +57,16 @@ export async function POST(req: NextRequest) {
       { status: 400 }
     );
   }
+  if (
+    emailConsent !== undefined &&
+    emailConsent !== null &&
+    typeof emailConsent !== "boolean"
+  ) {
+    return Response.json(
+      { error: "emailConsent debe ser booleano." },
+      { status: 400 }
+    );
+  }
   if (serviceConsent === false) {
     return Response.json(
       {
@@ -64,9 +76,13 @@ export async function POST(req: NextRequest) {
       { status: 400 }
     );
   }
-  if (serviceConsent === undefined && researchConsent === undefined) {
+  if (
+    serviceConsent === undefined &&
+    researchConsent === undefined &&
+    emailConsent === undefined
+  ) {
     return Response.json(
-      { error: "Nada que registrar: envíe serviceConsent o researchConsent." },
+      { error: "Nada que registrar: envíe serviceConsent, researchConsent o emailConsent." },
       { status: 400 }
     );
   }
@@ -118,6 +134,34 @@ export async function POST(req: NextRequest) {
       // Sincronizar la ficha vinculada (consentDataUse es lo que filtra la
       // exportación de investigación).
       await syncLinkedParticipantConsent(user.id);
+    }
+  }
+
+  // CORREO: igual que investigación, comparar contra el estado EFECTIVO
+  // (el registro más reciente de la cuenta o de su ficha vinculada) y crear
+  // registro solo si la decisión realmente cambia ese estado. No hay nada
+  // que sincronizar en la ficha (no existe un consentDataUse de correo).
+  if (emailConsent !== undefined && emailConsent !== null) {
+    const participant = await linkedParticipant(user.id);
+    const effective = await effectiveEmailConsent(user.id, participant);
+    if (!effective || effective.granted !== emailConsent) {
+      await recordConsent({
+        kind: "CORREO",
+        granted: emailConsent,
+        method: "ELECTRONICO",
+        userId: user.id,
+        // Si hay ficha vinculada, el registro también la referencia: así pasa
+        // a ser el registro vigente de la ficha (y "registrado por" muestra
+        // el nombre de la cuenta).
+        participantId: participant?.id ?? null,
+      });
+      await logAction(
+        user.id,
+        "CONSENT",
+        `Consentimiento CORREO ${
+          emailConsent ? "otorgado" : "retirado"
+        } (v${CONSENT_VERSION}, electrónico)`
+      );
     }
   }
 

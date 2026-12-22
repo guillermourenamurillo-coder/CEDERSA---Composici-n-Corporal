@@ -36,7 +36,7 @@ import {
   Tooltip,
   Legend,
 } from "recharts";
-import { TrendingUp, FileDown, Loader2, Info, ShieldCheck } from "lucide-react";
+import { TrendingUp, FileDown, Loader2, Info, ShieldCheck, Mail } from "lucide-react";
 import { toast } from "sonner";
 import { fmt, fmtDate, QualityBadge } from "./_shared";
 import { APP_TIME_ZONE } from "@/lib/age";
@@ -112,6 +112,15 @@ interface MyConsentState {
         method: string;
         createdAt: string | null;
         source?: "FICHA";
+      }
+    | null;
+  // Estado EFECTIVO del consentimiento CORREO: cuenta + ficha vinculada.
+  email:
+    | {
+        granted: boolean;
+        textVersion: string;
+        method: string;
+        createdAt: string | null;
       }
     | null;
   participantId: string | null;
@@ -253,6 +262,134 @@ function MyConsentCard() {
   );
 }
 
+// Tarjeta de consentimiento CORREO (envío de resultados por correo) de la
+// cuenta: igual que la de investigación — otorgar o retirar crea un
+// ConsentRecord nuevo (append-only). El destinatario siempre es el correo
+// de la ficha vinculada.
+function MyEmailConsentCard() {
+  const queryClient = useQueryClient();
+  const [busy, setBusy] = useState(false);
+
+  const { data, isLoading } = useQuery<MyConsentState>({
+    queryKey: ["me-consent"],
+    queryFn: async () => {
+      const r = await fetch("/api/me/consent");
+      if (!r.ok) throw new Error("Error al cargar su consentimiento");
+      return r.json();
+    },
+  });
+
+  async function setEmail(granted: boolean) {
+    setBusy(true);
+    try {
+      const r = await fetch("/api/me/consent", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ emailConsent: granted }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || "No se pudo actualizar el consentimiento.");
+      queryClient.setQueryData(["me-consent"], d);
+      toast.success(
+        granted
+          ? "Consentimiento de correo otorgado"
+          : "Consentimiento de correo retirado"
+      );
+    } catch (e: any) {
+      toast.error(e.message || "No se pudo actualizar el consentimiento.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const email = data?.email ?? null;
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-base flex items-center gap-2">
+          <Mail className="w-4 h-4 text-primary" />
+          Consentimiento para recibir resultados por correo
+        </CardTitle>
+        <CardDescription>
+          Autorice aquí para que CEDERSA envíe el reporte de sus evaluaciones
+          al correo registrado en su ficha. El correo electrónico no es un
+          medio totalmente seguro. Otorgarlo o retirarlo es voluntario y no
+          afecta el servicio.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {isLoading ? (
+          <p className="text-sm text-muted-foreground flex items-center gap-2">
+            <Loader2 className="w-4 h-4 animate-spin" /> Cargando...
+          </p>
+        ) : (
+          <>
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge
+                variant={email?.granted ? "default" : "secondary"}
+                className="text-xs"
+              >
+                {email
+                  ? email.granted
+                    ? "Otorgado"
+                    : "Retirado"
+                  : "Sin registro"}
+              </Badge>
+              {email && email.createdAt && (
+                <span className="text-xs text-muted-foreground">
+                  Registrado el {fmtDate(email.createdAt)} · texto v{email.textVersion}
+                </span>
+              )}
+              <ConsentTextDialog kind="CORREO" />
+            </div>
+
+            {!data?.participantId && (
+              <p className="text-xs text-muted-foreground">
+                Aún no hay ficha vinculada a su cuenta: el correo se enviará
+                al que registre el personal en su ficha cuando la vincule.
+              </p>
+            )}
+
+            {email?.granted ? (
+              <AlertDialog>
+                <AlertDialogTrigger asChild>
+                  <Button variant="outline" disabled={busy}>
+                    Retirar consentimiento de correo
+                  </Button>
+                </AlertDialogTrigger>
+                <AlertDialogContent>
+                  <AlertDialogHeader>
+                    <AlertDialogTitle>¿Retirar el consentimiento?</AlertDialogTitle>
+                    <AlertDialogDescription>
+                      CEDERSA dejará de enviarle sus reportes por correo.
+                      Puede volver a otorgarlo cuando lo desee. El historial
+                      de cambios se conserva.
+                    </AlertDialogDescription>
+                  </AlertDialogHeader>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel>Cancelar</AlertDialogCancel>
+                    <AlertDialogAction
+                      onClick={() => setEmail(false)}
+                      disabled={busy}
+                    >
+                      Sí, retirar
+                    </AlertDialogAction>
+                  </AlertDialogFooter>
+                </AlertDialogContent>
+              </AlertDialog>
+            ) : (
+              <Button onClick={() => setEmail(true)} disabled={busy}>
+                Otorgar consentimiento de correo
+              </Button>
+            )}
+          </>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
 export function MiEvolucionSection() {
   const [range, setRange] = useState("all");
   const [generatingId, setGeneratingId] = useState<string | null>(null);
@@ -363,6 +500,7 @@ export function MiEvolucionSection() {
           </CardContent>
         </Card>
         <MyConsentCard />
+        <MyEmailConsentCard />
       </div>
     );
   }
@@ -434,6 +572,9 @@ export function MiEvolucionSection() {
 
           {/* Consentimiento de investigación (Ley 8968) */}
           <MyConsentCard />
+
+          {/* Consentimiento para recibir resultados por correo (Ley 8968) */}
+          <MyEmailConsentCard />
 
           {/* Tabla comparativa */}
           {first && last && measurements.length > 0 && (

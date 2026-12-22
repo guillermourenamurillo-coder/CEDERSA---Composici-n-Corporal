@@ -8,8 +8,7 @@ import {
   logAction,
   canViewParticipant,
 } from "@/lib/permissions";
-import { generateMeasurementPdf } from "@/lib/pdf/generator";
-import { appDateParts } from "@/lib/age";
+import { buildMeasurementReport } from "@/lib/report/build";
 
 // POST /api/reports/[measurementId]/generate-pdf — genera el reporte PDF.
 //
@@ -17,7 +16,9 @@ import { appDateParts } from "@/lib/age";
 // Por eso devolvemos el PDF directamente como respuesta (streaming binary),
 // sin escribirlo a disco. El navegador lo descarga o abre en nueva pestaña.
 // El nombre de archivo es CEDERSA_<internalId>_<AAAA-MM-DD>.pdf (fecha de
-// la medición en hora CR; nunca el nombre de la persona).
+// la medición en hora CR; nunca el nombre de la persona). El PDF y su nombre
+// se construyen en src/lib/report/build.ts, compartidos con la ruta de envío
+// por correo (mismo reporte, mismo nombre).
 //
 // Permisos:
 // - ADMIN y EVALUADOR: cualquier medición.
@@ -32,53 +33,15 @@ export async function POST(
   if (!user) return unauthorizedResponse();
   if (user.role === "INVESTIGADOR") return forbiddenResponse();
   const { measurementId } = await params;
-  const measurement = await db.measurement.findUnique({
-    where: { id: measurementId },
-    include: {
-      participant: true,
-      device: true,
-      evaluator: true,
-      equation: true,
-      conditions: true,
-      bodyComposition: true,
-    },
-  });
-  if (!measurement) return notFoundResponse();
+
+  const built = await buildMeasurementReport(measurementId);
+  if (!built) return notFoundResponse();
+  const measurement = built.measurement;
 
   // USUARIO: verificar que la medición pertenece a su participante vinculado.
-  if (user.role === "USUARIO" && !canViewParticipant(user, measurement.participant)) {
+  if (user.role === "USUARIO" && !canViewParticipant(user, measurement.participant as any)) {
     return forbiddenResponse("No tiene acceso a este reporte.");
   }
-
-  // Historial para la página 2 del reporte: evaluaciones no reemplazadas de
-  // esta persona HASTA la medición del reporte (nunca posteriores a ella),
-  // en orden cronológico (el PDF muestra las últimas 6).
-  const historyRaw = await db.measurement.findMany({
-    where: {
-      participantId: measurement.participantId,
-      superseded: false,
-      measuredAt: { lte: measurement.measuredAt },
-    },
-    orderBy: { measuredAt: "asc" },
-    select: {
-      id: true,
-      measuredAt: true,
-      weightKg: true,
-      inbodyMuscleMass: true,
-      inbodyFatMass: true,
-      inbodyFatPercent: true,
-      calcFM: true,
-      calcFatPercent: true,
-    },
-  });
-
-  const pdfBuffer = generateMeasurementPdf(measurement as any, {
-    history: historyRaw,
-  });
-
-  // Nombre de archivo: CEDERSA_<código interno>_<fecha de medición>.pdf.
-  const { year, month, day } = appDateParts(measurement.measuredAt);
-  const fileName = `CEDERSA_${measurement.participant.internalId}_${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}.pdf`;
 
   // Registrar en BD (sin pdfPath persistente; el PDF se sirve on-demand).
   await db.report.create({
@@ -97,12 +60,12 @@ export async function POST(
   );
 
   // Devolver el PDF como respuesta binaria directa.
-  return new NextResponse(pdfBuffer as unknown as BodyInit, {
+  return new NextResponse(built.pdfBuffer as unknown as BodyInit, {
     status: 200,
     headers: {
       "Content-Type": "application/pdf",
-      "Content-Disposition": `attachment; filename="${fileName}"`,
-      "Content-Length": String(pdfBuffer.length),
+      "Content-Disposition": `attachment; filename="${built.fileName}"`,
+      "Content-Length": String(built.pdfBuffer.length),
     },
   });
 }

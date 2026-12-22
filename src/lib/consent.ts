@@ -11,7 +11,7 @@
 
 export const CONSENT_VERSION = "2026-12-borrador";
 
-export type ConsentKind = "SERVICIO" | "INVESTIGACION";
+export type ConsentKind = "SERVICIO" | "INVESTIGACION" | "CORREO";
 
 export interface ConsentText {
   kind: ConsentKind;
@@ -43,9 +43,19 @@ export const CONSENT_RESEARCH: ConsentText = {
   ].join("\n\n"),
 };
 
+export const CONSENT_EMAIL: ConsentText = {
+  kind: "CORREO",
+  title: "Consentimiento para recibir resultados por correo electrónico",
+  body: [
+    "BORRADOR: reemplazar por el texto aprobado por el Comité Ético Científico de la UNA.",
+    "Autorizo que CEDERSA me envíe los resultados de mis evaluaciones al correo registrado en mi ficha. El correo electrónico no es un medio totalmente seguro. Puedo retirar esta autorización en cualquier momento.",
+  ].join("\n\n"),
+};
+
 const CONSENTS: Record<ConsentKind, ConsentText> = {
   SERVICIO: CONSENT_SERVICE,
   INVESTIGACION: CONSENT_RESEARCH,
+  CORREO: CONSENT_EMAIL,
 };
 
 export function consentTextFor(kind: ConsentKind): ConsentText {
@@ -53,7 +63,12 @@ export function consentTextFor(kind: ConsentKind): ConsentText {
 }
 
 export function consentKindLabel(kind: ConsentKind): string {
-  return kind === "SERVICIO"
-    ? "uso del servicio"
-    : "uso anónimo de datos en investigación";
+  switch (kind) {
+    case "SERVICIO":
+      return "uso del servicio";
+    case "CORREO":
+      return "envío de resultados por correo electrónico";
+    default:
+      return "uso anónimo de datos en investigación";
+  }
 }

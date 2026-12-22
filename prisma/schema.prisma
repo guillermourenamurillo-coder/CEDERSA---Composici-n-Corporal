@@ -249,7 +249,7 @@ model AuditLog {
 // se aplica con `prisma db push` sin --accept-data-loss.
 model ConsentRecord {
   id            String        @id @default(cuid())
-  kind          ConsentKind   // SERVICIO o INVESTIGACION
+  kind          ConsentKind   // SERVICIO, INVESTIGACION o CORREO
   granted       Boolean // true = otorga, false = retira
   textVersion   String // versión del texto mostrado, p. ej. "2026-12-borrador"
   method        ConsentMethod // ELECTRONICO o PAPEL
@@ -266,6 +266,7 @@ model ConsentRecord {
 enum ConsentKind {
   SERVICIO
   INVESTIGACION
+  CORREO
 }
 
 enum ConsentMethod {

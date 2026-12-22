@@ -85,6 +85,7 @@ interface ConsentState {
 interface ParticipantConsentState {
   servicio: ConsentState | null;
   investigacion: ConsentState | null;
+  correo: ConsentState | null;
 }
 
 interface ConsentRecordLite {
@@ -240,6 +241,9 @@ export function ParticipantesSection() {
     body.consentDataUse = body.consentDataUse === "on";
     // Casilla de consentimiento de SERVICIO firmado en papel (Ley 8968).
     body.serviceConsentPaper = body.serviceConsentPaper === "on";
+    // Casilla de consentimiento CORREO (envío de resultados por correo)
+    // firmado en papel (Ley 8968).
+    body.emailConsentPaper = body.emailConsentPaper === "on";
     // Cuenta vinculada: el vínculo solo se guarda al enviar el formulario.
     let linkedUserId: string | null = null;
     if (linkedSel !== NO_LINK) {
@@ -449,9 +453,35 @@ export function ParticipantesSection() {
                     desmarca, se registra el retiro en papel.
                   </p>
                 </div>
-                {/* Estado vigente de SERVICIO e INVESTIGACIÓN de la ficha,
-                    considerando también el consentimiento electrónico de la
-                    cuenta vinculada (Ley 8968) */}
+                {/* Consentimiento CORREO (envío de resultados por correo)
+                    firmado en papel; misma mecánica que el de servicio */}
+                <div className="flex items-center gap-2 col-span-2">
+                  <Checkbox
+                    id="emailConsentPaper"
+                    name="emailConsentPaper"
+                    defaultChecked={editing ? (consentState?.correo?.granted ?? false) : false}
+                  />
+                  <Label htmlFor="emailConsentPaper" className="text-sm font-normal cursor-pointer">
+                    Consentimiento para recibir resultados por correo
+                  </Label>
+                </div>
+                <div className="col-span-2 space-y-1.5">
+                  <Label htmlFor="emailConsentRef">Referencia del formulario de correo</Label>
+                  <Input
+                    id="emailConsentRef"
+                    name="emailConsentRef"
+                    placeholder="Folio o número (opcional)"
+                  />
+                  <p className="text-[11px] text-muted-foreground">
+                    Se registra solo si en este guardado cambia la casilla de
+                    correo (método PAPEL, a cargo de {whoRegisters}). Sin este
+                    consentimiento vigente el sistema no envía reportes por
+                    correo a esta persona.
+                  </p>
+                </div>
+                {/* Estado vigente de SERVICIO, INVESTIGACIÓN y CORREO de la
+                    ficha, considerando también el consentimiento electrónico
+                    de la cuenta vinculada (Ley 8968) */}
                 {editing && (
                   <div className="col-span-2 space-y-1.5">
                     <ConsentStateInfo
@@ -461,6 +491,10 @@ export function ParticipantesSection() {
                     <ConsentStateInfo
                       title="Consentimiento de investigación"
                       state={consentState?.investigacion ?? null}
+                    />
+                    <ConsentStateInfo
+                      title="Consentimiento de correo"
+                      state={consentState?.correo ?? null}
                     />
                   </div>
                 )}

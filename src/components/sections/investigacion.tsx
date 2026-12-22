@@ -87,10 +87,17 @@ export function InvestigacionSection() {
     return `/api/research/export?${params.toString()}`;
   }
 
+  // Mensaje real del servidor (p. ej. "falta RESEARCH_PSEUDONYM_KEY", 503)
+  // en vez de un error genérico.
+  async function serverError(r: Response, fallback: string): Promise<Error> {
+    const body = await r.json().catch(() => null);
+    return new Error(body?.error || `${fallback} (código ${r.status})`);
+  }
+
   async function previewData() {
     try {
       const r = await fetch(buildUrl());
-      if (!r.ok) throw new Error("Error al obtener datos");
+      if (!r.ok) throw await serverError(r, "Error al obtener datos");
       const text = await r.text();
       const lines = text.split("\n").filter(Boolean);
       const headers = lines[0].split(",");
@@ -105,7 +112,7 @@ export function InvestigacionSection() {
     setDownloading(true);
     try {
       const r = await fetch(buildUrl());
-      if (!r.ok) throw new Error("Error al exportar");
+      if (!r.ok) throw await serverError(r, "Error al exportar");
       const blob = await r.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");

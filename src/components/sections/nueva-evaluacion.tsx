@@ -56,7 +56,7 @@ import {
 } from "lucide-react";
 import { useAppStore } from "@/stores/app-store";
 import { AccessRestricted } from "@/components/access-restricted";
-import { ageAt } from "@/lib/age";
+import { ageAt, appDayStartUtc, appDateParts } from "@/lib/age";
 import { ParticipantPicker } from "@/components/participant-picker";
 import {
   missingReportFields,
@@ -184,6 +184,13 @@ function NuevaEvaluacionInner() {
   const [otroFabricante, setOtroFabricante] = useState("");
   const [otroModelo, setOtroModelo] = useState("");
   const [dataOrigin, setDataOrigin] = useState<string>("MANUAL");
+  // Evaluación anterior digitada de una hoja vieja (tanda 8): solo con
+  // ingreso manual. Lleva su fecha real (y hora, opcional) y queda con
+  // procedencia HISTORICO_MANUAL, para no mezclarla en investigación con las
+  // evaluaciones en vivo.
+  const [isHistoricalFlag, setIsHistoricalFlag] = useState(false);
+  const [histDate, setHistDate] = useState(""); // AAAA-MM-DD
+  const [histTime, setHistTime] = useState(""); // HH:MM (vacío = 12:00)
   // Descarga del PDF del reporte en la pantalla final.
   const [downloadingPdf, setDownloadingPdf] = useState(false);
   // Muestra el selector de dispositivo aun cuando haya selección automática.
@@ -331,9 +338,36 @@ function NuevaEvaluacionInner() {
     return "AMARILLO";
   }, [checklist]);
 
+  // Evaluación anterior: instante de la medición (fecha y hora de Costa
+  // Rica) y el motivo por el que aún no es válida, si lo hay.
+  const isHistorical = dataOrigin === "MANUAL" && isHistoricalFlag;
+  const historicalMeasuredAt = useMemo(() => {
+    if (!isHistorical) return null;
+    const d = /^(\d{4})-(\d{2})-(\d{2})$/.exec(histDate);
+    if (!d) return null;
+    const t = /^(\d{2}):(\d{2})$/.exec(histTime);
+    const minutes = t ? Number(t[1]) * 60 + Number(t[2]) : 12 * 60;
+    const start = appDayStartUtc(Number(d[1]), Number(d[2]), Number(d[3]));
+    return new Date(start.getTime() + minutes * 60000);
+  }, [isHistorical, histDate, histTime]);
+  const historicalError = useMemo(() => {
+    if (!isHistorical) return null;
+    if (!historicalMeasuredAt) return "Indique la fecha de la evaluación.";
+    if (historicalMeasuredAt.getTime() > Date.now()) return "La fecha no puede ser futura.";
+    if (participant && historicalMeasuredAt.getTime() < new Date(participant.birthDate).getTime()) {
+      return "La fecha es anterior a la fecha de nacimiento de la ficha.";
+    }
+    return null;
+  }, [isHistorical, historicalMeasuredAt, participant]);
+  const todayCr = (() => {
+    const t = appDateParts(new Date());
+    return `${t.year}-${String(t.month).padStart(2, "0")}-${String(t.day).padStart(2, "0")}`;
+  })();
+
   // Seleccionar ecuación automáticamente cuando hay participante + variables.
-  // Edad exacta (años cumplidos en zona institucional, helper único).
-  const age = participant ? ageAt(participant.birthDate, new Date()) : 0;
+  // Edad exacta (años cumplidos en zona institucional, helper único), en la
+  // fecha de la medición: hoy o la de la evaluación anterior.
+  const age = participant ? ageAt(participant.birthDate, historicalMeasuredAt ?? new Date()) : 0;
 
   const variablesAvailable = useMemo(() => {
     const v: string[] = [];
@@ -566,7 +600,12 @@ function NuevaEvaluacionInner() {
         measuredAt:
           dataOrigin === "USB" && usbMeasuredAt
             ? usbMeasuredAt
-            : new Date().toISOString(),
+            : isHistorical && historicalMeasuredAt
+              ? historicalMeasuredAt.toISOString()
+              : new Date().toISOString(),
+        // Procedencia: evaluación anterior digitada → HISTORICO_MANUAL; en
+        // los demás casos la deduce el servidor (USB / manual en vivo).
+        ...(isHistorical ? { provenance: "HISTORICO_MANUAL" } : {}),
         ...Object.fromEntries(
           Object.entries(bia).filter(([, v]) => v !== "").map(([k, v]) => [k, Number(v)])
         ),
@@ -626,6 +665,9 @@ function NuevaEvaluacionInner() {
     selectParticipant(null);
     setDeviceId("");
     setDataOrigin("MANUAL");
+    setIsHistoricalFlag(false);
+    setHistDate("");
+    setHistTime("");
     setChecklist({});
     setQualityNotes("");
     setOtroFabricante("");
@@ -686,7 +728,9 @@ function NuevaEvaluacionInner() {
         return (
           (deviceId === OTRO_DEVICE
             ? otroFabricante.trim() !== "" && otroModelo.trim() !== ""
-            : !!deviceId) && !(dataOrigin === "USB" && !serialSupported)
+            : !!deviceId) &&
+          !(dataOrigin === "USB" && !serialSupported) &&
+          !historicalError
         );
       case 2:
         return true;
@@ -819,6 +863,51 @@ function NuevaEvaluacionInner() {
                 </SelectContent>
               </Select>
             </div>
+            {dataOrigin === "MANUAL" && (
+              <div className="rounded-md border border-input p-3 space-y-3">
+                <div className="flex items-start gap-2">
+                  <Checkbox
+                    id="historical"
+                    checked={isHistoricalFlag}
+                    onCheckedChange={(v) => setIsHistoricalFlag(!!v)}
+                  />
+                  <div className="space-y-0.5">
+                    <Label htmlFor="historical" className="text-sm font-normal cursor-pointer leading-snug">
+                      Es una evaluación anterior (digitada de una hoja vieja)
+                    </Label>
+                    <p className="text-xs text-muted-foreground">
+                      Queda con su fecha real y con procedencia «Histórico manual», separada de
+                      las evaluaciones en vivo.
+                    </p>
+                  </div>
+                </div>
+                {isHistoricalFlag && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <Label className="text-xs text-muted-foreground">Fecha de la evaluación *</Label>
+                      <Input
+                        type="date"
+                        value={histDate}
+                        max={todayCr}
+                        min={participant?.birthDate?.slice(0, 10)}
+                        onChange={(e) => setHistDate(e.target.value)}
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-xs text-muted-foreground">Hora (opcional)</Label>
+                      <Input type="time" value={histTime} onChange={(e) => setHistTime(e.target.value)} />
+                    </div>
+                    {historicalError ? (
+                      <p className="sm:col-span-2 text-xs text-destructive">{historicalError}</p>
+                    ) : (
+                      <p className="sm:col-span-2 text-[11px] text-muted-foreground">
+                        Sin hora se guarda a las 12:00. La edad y las ecuaciones se calculan a esa fecha.
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
             <div>
               <Label>¿Con qué equipo se midió?</Label>
               <p className="text-xs text-muted-foreground">
@@ -987,7 +1076,9 @@ function NuevaEvaluacionInner() {
           <CardHeader>
             <CardTitle className="text-base">Checklist de condiciones pre-medición</CardTitle>
             <CardDescription>
-              Las condiciones afectan directamente la precisión de la estimación.
+              {isHistorical
+                ? "Evaluación anterior: marque solo las condiciones que consten en la hoja; si no constan, déjelas sin marcar."
+                : "Las condiciones afectan directamente la precisión de la estimación."}
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">

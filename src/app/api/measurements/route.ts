@@ -180,6 +180,17 @@ export async function POST(req: NextRequest) {
       { status: 400 }
     );
   }
+  // Evaluaciones anteriores (tanda 8): la fecha puede ser pasada, pero nunca
+  // futura (margen de 5 min por relojes) ni anterior al nacimiento.
+  if (measuredAt.getTime() > Date.now() + 5 * 60000) {
+    return Response.json({ error: "La fecha de medición no puede ser futura." }, { status: 400 });
+  }
+  if (measuredAt.getTime() < new Date(participant.birthDate).getTime()) {
+    return Response.json(
+      { error: "La fecha de medición es anterior a la fecha de nacimiento de la ficha." },
+      { status: 400 }
+    );
+  }
 
   // Validación numérica única (parser + rangos plausibles): vacío = null,
   // 0 se conserva como 0, texto no numérico y valores fuera de rango → 400

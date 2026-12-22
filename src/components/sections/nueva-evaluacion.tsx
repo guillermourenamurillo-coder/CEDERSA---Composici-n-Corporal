@@ -1081,7 +1081,11 @@ function NuevaEvaluacionInner() {
                   />
                 )}
                 {profileHas("tbw") && (
-                  <NumField label="Agua total (L)" value={bia.inbodyTBW} onChange={(v) => setBia({ ...bia, inbodyTBW: v })} hint="Agua corporal total; en la hoja figura como «agua corporal total» o «TBW»." />
+                  <>
+                    <NumField label="Agua total (L)" value={bia.inbodyTBW} onChange={(v) => setBia({ ...bia, inbodyTBW: v })} hint="Agua corporal total; en la hoja figura como «agua corporal total» o «TBW»." />
+                    <NumField label="Agua extracel. (L)" value={bia.inbodyECW} onChange={(v) => setBia({ ...bia, inbodyECW: v })} hint="Agua fuera de las células; en la hoja figura como «agua extracelular» o «ECW»." />
+                    <NumField label="Agua intracel. (L)" value={bia.inbodyICW} onChange={(v) => setBia({ ...bia, inbodyICW: v })} hint="Agua en el interior de las células; en la hoja figura como «agua intracelular» o «ICW»." />
+                  </>
                 )}
               </div>
             </div>

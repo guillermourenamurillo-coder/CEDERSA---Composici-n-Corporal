@@ -228,9 +228,16 @@ function ImportarInner() {
               )}
               Revisar archivo
             </Button>
-            <a href="/inbody-template.csv" download>
+            {/* Plantilla Excel primero: el CSV con comas se abre en una sola
+                columna en Excel en español (espera punto y coma). */}
+            <a href="/plantilla-importacion-cedersa.xlsx" download>
               <Button variant="outline" type="button">
-                <Download className="w-4 h-4 mr-2" /> Descargar plantilla CSV
+                <Download className="w-4 h-4 mr-2" /> Descargar plantilla Excel
+              </Button>
+            </a>
+            <a href="/inbody-template.csv" download>
+              <Button variant="ghost" type="button">
+                Plantilla CSV
               </Button>
             </a>
           </div>

@@ -525,11 +525,16 @@ function ReportesInner({ isAdmin }: { isAdmin: boolean }) {
             <Download className="w-4 h-4 text-primary" /> Plantilla de importación
           </CardTitle>
           <CardDescription>
-            Descargue la plantilla CSV para importar evaluaciones anteriores. El archivo se sube
-            en la sección Importar históricos.
+            Descargue la plantilla (Excel o CSV) para importar evaluaciones anteriores. El archivo
+            se sube en la sección Importar históricos.
           </CardDescription>
         </CardHeader>
         <CardContent>
+          <a href="/plantilla-importacion-cedersa.xlsx" download className="mr-2">
+            <Button variant="outline">
+              <Download className="w-4 h-4 mr-2" /> Descargar plantilla Excel
+            </Button>
+          </a>
           <a href="/inbody-template.csv" download>
             <Button variant="outline">
               <Download className="w-4 h-4 mr-2" /> Descargar plantilla CSV

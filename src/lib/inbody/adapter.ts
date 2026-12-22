@@ -1,76 +1,143 @@
 // Adaptador InBody — importa CSV/XLSX y normaliza las mediciones.
 // Marcado explícito: los valores importados llevan la bandera `providedByInBody`.
+//
+// Tanda 8: el encabezado puede no estar en la primera fila (LookinBody a veces
+// antepone títulos): se toma como encabezado la primera de las 10 primeras
+// filas con al menos dos columnas reconocidas. El CSV puede venir separado
+// por comas, por punto y coma (Excel en español) o por tabuladores.
 import * as XLSX from "xlsx";
 import { parseRow, parseHeaders, type ParsedInBody } from "./parser";
 
 export interface InBodyParseResult {
-  records: (ParsedInBody & { providedByInBody: true })[];
+  records: (ParsedInBody & { providedByInBody: true; line: number })[];
+  recognizedHeaders: { raw: string; field: string }[];
   unrecognizedHeaders: string[];
   recognizedCount: number;
 }
 
-function parseCsvText(text: string): InBodyParseResult {
-  // Implementación simple de CSV tolerante a comillas.
-  const lines = text.split(/\r\n|\n|\r/).filter((l) => l.trim().length > 0);
-  if (lines.length === 0) {
-    return { records: [], unrecognizedHeaders: [], recognizedCount: 0 };
-  }
-  const splitLine = (line: string): string[] => {
-    const result: string[] = [];
-    let cur = "";
+const EMPTY: InBodyParseResult = {
+  records: [],
+  recognizedHeaders: [],
+  unrecognizedHeaders: [],
+  recognizedCount: 0,
+};
+
+function detectDelimiter(line: string): string {
+  const count = (ch: string) => {
+    let n = 0;
     let inQuote = false;
-    for (let i = 0; i < line.length; i++) {
-      const c = line[i];
-      if (c === '"') {
-        if (inQuote && line[i + 1] === '"') {
-          cur += '"';
-          i++;
-        } else {
-          inQuote = !inQuote;
-        }
-      } else if (c === "," && !inQuote) {
-        result.push(cur);
-        cur = "";
-      } else {
-        cur += c;
-      }
+    for (const c of line) {
+      if (c === '"') inQuote = !inQuote;
+      else if (c === ch && !inQuote) n++;
     }
-    result.push(cur);
-    return result;
+    return n;
   };
-  const headers = splitLine(lines[0]);
-  const recognized = parseHeaders(headers);
-  const recognizedCount = recognized.filter((h) => h.field).length;
-  const unrecognizedHeaders = recognized.filter((h) => !h.field).map((h) => h.raw);
-  const records: (ParsedInBody & { providedByInBody: true })[] = [];
-  for (let i = 1; i < lines.length; i++) {
-    const values = splitLine(lines[i]);
-    const row: Record<string, string> = {};
-    headers.forEach((h, idx) => (row[h] = values[idx] ?? ""));
-    records.push({ ...parseRow(row), providedByInBody: true });
+  const candidates = [",", ";", "\t"];
+  return candidates.reduce((best, ch) => (count(ch) > count(best) ? ch : best), ",");
+}
+
+function splitLine(line: string, delimiter: string): string[] {
+  const result: string[] = [];
+  let cur = "";
+  let inQuote = false;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (c === '"') {
+      if (inQuote && line[i + 1] === '"') {
+        cur += '"';
+        i++;
+      } else {
+        inQuote = !inQuote;
+      }
+    } else if (c === delimiter && !inQuote) {
+      result.push(cur);
+      cur = "";
+    } else {
+      cur += c;
+    }
   }
-  return { records, unrecognizedHeaders, recognizedCount };
+  result.push(cur);
+  return result;
+}
+
+// Construye los registros a partir de una matriz de celdas (texto).
+// `lineNumbers[i]` es el número de fila del archivo (1-based) de rows[i].
+function recordsFromMatrix(rows: string[][], lineNumbers: number[]): InBodyParseResult {
+  if (rows.length === 0) return EMPTY;
+  let headerIdx = 0;
+  for (let i = 0; i < Math.min(rows.length, 10); i++) {
+    if (parseHeaders(rows[i]).filter((h) => h.field).length >= 2) {
+      headerIdx = i;
+      break;
+    }
+  }
+  const headers = rows[headerIdx].map((h) => String(h ?? ""));
+  const recognized = parseHeaders(headers);
+  const recognizedHeaders = recognized
+    .filter((h) => h.field)
+    .map((h) => ({ raw: h.raw, field: String(h.field) }));
+  const unrecognizedHeaders = recognized.filter((h) => !h.field && h.raw.trim()).map((h) => h.raw);
+  const records: InBodyParseResult["records"] = [];
+  for (let i = headerIdx + 1; i < rows.length; i++) {
+    const values = rows[i];
+    if (values.every((v) => String(v ?? "").trim() === "")) continue;
+    const row: Record<string, string> = {};
+    headers.forEach((h, idx) => {
+      if (h.trim()) row[h] = String(values[idx] ?? "");
+    });
+    records.push({ ...parseRow(row), providedByInBody: true, line: lineNumbers[i] });
+  }
+  return {
+    records,
+    recognizedHeaders,
+    unrecognizedHeaders,
+    recognizedCount: recognizedHeaders.length,
+  };
+}
+
+function parseCsvText(text: string): InBodyParseResult {
+  const allLines = text.replace(/^\uFEFF/, "").split(/\r\n|\n|\r/);
+  const nonEmpty = allLines
+    .map((l, i) => ({ l, line: i + 1 }))
+    .filter(({ l }) => l.trim().length > 0);
+  if (nonEmpty.length === 0) return EMPTY;
+  // Separador: el de la línea más "dividida" entre las 10 primeras (si la
+  // primera es un título sin separadores, decide la del encabezado).
+  let delimiter = ",";
+  let bestCount = -1;
+  for (const { l } of nonEmpty.slice(0, 10)) {
+    const d = detectDelimiter(l);
+    const n = splitLine(l, d).length;
+    if (n > bestCount) {
+      bestCount = n;
+      delimiter = d;
+    }
+  }
+  return recordsFromMatrix(
+    nonEmpty.map(({ l }) => splitLine(l, delimiter)),
+    nonEmpty.map(({ line }) => line)
+  );
 }
 
 function parseWorkbook(wb: XLSX.WorkBook): InBodyParseResult {
   const sheetName = wb.SheetNames[0];
-  if (!sheetName) return { records: [], unrecognizedHeaders: [], recognizedCount: 0 };
+  if (!sheetName) return EMPTY;
   const sheet = wb.Sheets[sheetName];
-  const json = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: "" });
-  if (json.length === 0) return { records: [], unrecognizedHeaders: [], recognizedCount: 0 };
-  const headers = Object.keys(json[0]);
-  const recognized = parseHeaders(headers);
-  const recognizedCount = recognized.filter((h) => h.field).length;
-  const unrecognizedHeaders = recognized.filter((h) => !h.field).map((h) => h.raw);
-  const records: (ParsedInBody & { providedByInBody: true })[] = [];
-  for (const row of json) {
-    const stringRow: Record<string, string> = {};
-    for (const k of Object.keys(row)) {
-      stringRow[k] = row[k] === null || row[k] === undefined ? "" : String(row[k]);
-    }
-    records.push({ ...parseRow(stringRow), providedByInBody: true });
-  }
-  return { records, unrecognizedHeaders, recognizedCount };
+  // header: 1 → matriz de celdas; raw: true deja las fechas como número de
+  // serie de Excel, que parseImportDates() sabe convertir.
+  const matrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
+    header: 1,
+    defval: "",
+    raw: true,
+    blankrows: true,
+  });
+  const rows = matrix.map((r) =>
+    (Array.isArray(r) ? r : []).map((c) => (c === null || c === undefined ? "" : String(c)))
+  );
+  return recordsFromMatrix(
+    rows,
+    rows.map((_, i) => i + 1)
+  );
 }
 
 export class InBodyAdapter {

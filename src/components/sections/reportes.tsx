@@ -522,10 +522,11 @@ function ReportesInner({ isAdmin }: { isAdmin: boolean }) {
       <Card>
         <CardHeader>
           <CardTitle className="text-base flex items-center gap-2">
-            <Download className="w-4 h-4 text-primary" /> Plantilla InBody
+            <Download className="w-4 h-4 text-primary" /> Plantilla de importación
           </CardTitle>
           <CardDescription>
-            Descargue la plantilla CSV para importar exportaciones de InBody con el formato esperado.
+            Descargue la plantilla CSV para importar evaluaciones anteriores. El archivo se sube
+            en la sección Importar históricos.
           </CardDescription>
         </CardHeader>
         <CardContent>

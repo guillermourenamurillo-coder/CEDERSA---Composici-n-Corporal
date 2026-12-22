@@ -157,6 +157,13 @@ model Measurement {
   inbodySegmentalLean String? // JSON
   inbodyRawJson     String? // registro original completo para trazabilidad
   dataOrigin        String   @default("MANUAL") // MANUAL, CSV, XLSX, API
+  // Procedencia (tanda 8): USB_VIVO, MANUAL_VIVO, HISTORICO_MANUAL,
+  // HISTORICO_PDF, HISTORICO_CSV (ver src/lib/provenance.ts). Opcional:
+  // null en las evaluaciones anteriores, que la deducen de dataOrigin.
+  provenance        String?
+  // Lote de importación (tanda 8): mismo valor para todas las filas
+  // guardadas en una importación de CSV/Excel; queda en AuditLog.
+  importBatchId     String?
   // ecuación utilizada para la estimación científica
   equationId        String?
   equation          Equation? @relation(fields: [equationId], references: [id])
@@ -249,7 +256,7 @@ model AuditLog {
   user          User     @relation(fields: [userId], references: [id])
   measurementId String?
   measurement   Measurement? @relation(fields: [measurementId], references: [id])
-  action        String // CREATE, UPDATE, DELETE, EXPORT, LOGIN, CONSENT, PASSWORD, EMAIL_REPORT, VOID_MEASUREMENT, UNVOID_MEASUREMENT, LOOKUP
+  action        String // CREATE, UPDATE, DELETE, EXPORT, LOGIN, CONSENT, PASSWORD, EMAIL_REPORT, VOID_MEASUREMENT, UNVOID_MEASUREMENT, LOOKUP, IMPORT
   details       String?
   createdAt     DateTime @default(now())
 }

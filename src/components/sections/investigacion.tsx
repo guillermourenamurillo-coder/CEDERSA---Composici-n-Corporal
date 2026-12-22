@@ -29,6 +29,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
+import { Checkbox } from "@/components/ui/checkbox";
+import { PROVENANCES, PROVENANCE_LABELS, type Provenance } from "@/lib/provenance";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { toast } from "sonner";
 import { FlaskConical, Download, ShieldCheck, Lock } from "lucide-react";
@@ -52,6 +54,10 @@ export function InvestigacionSection() {
   const [to, setTo] = useState("");
   const [equationId, setEquationId] = useState("ALL");
   const [population, setPopulation] = useState("ALL");
+  // Procedencias incluidas (tanda 8). Por defecto, todas: la columna
+  // "procedencia" permite separarlas después en el análisis.
+  const [provenances, setProvenances] = useState<Provenance[]>([...PROVENANCES]);
+  const noProvenance = provenances.length === 0;
   const [preview, setPreview] = useState<{ headers: string[]; rows: string[][]; total: number } | null>(null);
   const [downloading, setDownloading] = useState(false);
   // Consulta de código (solo ADMIN): ¿a quién pertenece este código?
@@ -74,6 +80,10 @@ export function InvestigacionSection() {
     if (to) params.set("to", to);
     if (equationId !== "ALL") params.set("equationId", equationId);
     if (population !== "ALL") params.set("population", population);
+    // Todas marcadas = sin filtro.
+    if (provenances.length > 0 && provenances.length < PROVENANCES.length) {
+      params.set("provenance", provenances.join(","));
+    }
     return `/api/research/export?${params.toString()}`;
   }
 
@@ -262,11 +272,39 @@ export function InvestigacionSection() {
               </Select>
             </div>
           </div>
+          <div className="mt-4">
+            <Label className="text-xs">Procedencia de las evaluaciones</Label>
+            <div className="mt-1.5 grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {PROVENANCES.map((p) => (
+                <div key={p} className="flex items-center gap-2">
+                  <Checkbox
+                    id={`prov-${p}`}
+                    checked={provenances.includes(p)}
+                    onCheckedChange={(v) =>
+                      setProvenances((cur) =>
+                        v ? PROVENANCES.filter((x) => x === p || cur.includes(x)) : cur.filter((x) => x !== p)
+                      )
+                    }
+                  />
+                  <Label htmlFor={`prov-${p}`} className="text-sm font-normal cursor-pointer">
+                    {PROVENANCE_LABELS[p]}
+                  </Label>
+                </div>
+              ))}
+            </div>
+            <p className="text-[11px] text-muted-foreground mt-1.5">
+              La columna «procedencia» del archivo indica el origen de cada fila, para no
+              mezclar en el análisis las evaluaciones en vivo con los registros históricos.
+            </p>
+            {noProvenance && (
+              <p className="text-xs text-destructive mt-1">Marque al menos una procedencia.</p>
+            )}
+          </div>
           <div className="flex flex-wrap gap-2 mt-4">
-            <Button variant="outline" onClick={previewData}>
+            <Button variant="outline" onClick={previewData} disabled={noProvenance}>
               <Lock className="w-4 h-4 mr-2" /> Vista previa anonimizada
             </Button>
-            <Button onClick={downloadCsv} disabled={downloading}>
+            <Button onClick={downloadCsv} disabled={downloading || noProvenance}>
               <Download className="w-4 h-4 mr-2" /> Exportar CSV
             </Button>
           </div>

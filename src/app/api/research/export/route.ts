@@ -3,6 +3,7 @@ import { db } from "@/lib/db";
 import { getAppSession, forbiddenResponse, unauthorizedResponse, logAction } from "@/lib/permissions";
 import { ageAt, appDateParts } from "@/lib/age";
 import { getResearchPseudonymKey, researchCode, MISSING_KEY_MESSAGE } from "@/lib/research/pseudonym";
+import { isProvenance, resolveProvenance, type Provenance } from "@/lib/provenance";
 
 // GET /api/research/export — exporta el dataset seudonimizado de investigación
 // en CSV (Ley 8968).
@@ -40,6 +41,14 @@ export async function GET(req: NextRequest) {
   const to = url.searchParams.get("to");
   const equationId = url.searchParams.get("equationId");
   const population = url.searchParams.get("population");
+  // Filtro por procedencia (tanda 8): lista separada por comas, p. ej.
+  // "USB_VIVO,MANUAL_VIVO". Vacío o ausente = todas las procedencias.
+  const provenanceFilter = new Set<Provenance>(
+    (url.searchParams.get("provenance") || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(isProvenance)
+  );
 
   // Procesar TODAS las evaluaciones no reemplazadas por lotes (cursor sobre
   // id). Los filtros se aplican DESPUÉS, en memoria: n_evaluacion y
@@ -83,6 +92,7 @@ export async function GET(req: NextRequest) {
     if (to && new Date(m.measuredAt) > new Date(to)) return false;
     if (equationId && m.equationId !== equationId) return false;
     if (population && m.participant.populationCategory !== population) return false;
+    if (provenanceFilter.size > 0 && !provenanceFilter.has(resolveProvenance(m))) return false;
     // Consentimiento de investigación requerido para exportar (vigente en
     // la ficha; se sincroniza con la decisión de la cuenta vinculada).
     if (!m.participant.consentDataUse) return false;
@@ -138,6 +148,7 @@ export async function GET(req: NextRequest) {
       m.device.model,
       m.device.biaType,
       m.dataOrigin,
+      resolveProvenance(m),
       m.equation?.name ?? "",
       m.equation?.year ?? "",
       m.calcResistanceIndex ?? "",
@@ -165,7 +176,9 @@ export async function GET(req: NextRequest) {
   });
 
   const csv = [HEADERS.join(","), ...rows].join("\n");
-  await logAction(user.id, "EXPORT", `Exportación de investigación: ${filtered.length} registros`);
+  await logAction(user.id, "EXPORT", `Exportación de investigación: ${filtered.length} registros` +
+      (provenanceFilter.size > 0 ? ` (procedencia: ${[...provenanceFilter].join(", ")})` : "")
+  );
 
   // Fecha del archivo en la zona institucional (no en la del servidor UTC).
   const today = appDateParts(new Date());
@@ -219,6 +232,7 @@ async function loadBatch(cursorId?: string) {
       inbodyECW: true,
       inbodyICW: true,
       dataOrigin: true,
+      provenance: true,
       calcResistanceIndex: true,
       calcTBW: true,
       calcFFM: true,
@@ -301,6 +315,7 @@ const HEADERS = [
   "modelo_equipo",
   "tipo_bia_equipo",
   "origen_datos",
+  "procedencia",
   "ecuacion",
   "anio_ecuacion",
   "indice_resistencia_calc",

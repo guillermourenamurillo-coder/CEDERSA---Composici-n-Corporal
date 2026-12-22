@@ -20,6 +20,7 @@ import {
   Moon,
   X,
   CircleUserRound,
+  FileUp,
 } from "lucide-react";
 import {
   DropdownMenu,
@@ -53,6 +54,7 @@ import { EcuacionesSection } from "@/components/sections/ecuaciones";
 import { DispositivosSection } from "@/components/sections/dispositivos";
 import { InvestigacionSection } from "@/components/sections/investigacion";
 import { ReportesSection } from "@/components/sections/reportes";
+import { ImportarSection } from "@/components/sections/importar";
 import { AjustesSection } from "@/components/sections/ajustes";
 import { ConsentGate } from "@/components/consent-gate";
 import { ChangePasswordDialog } from "@/components/change-password-dialog";
@@ -83,6 +85,8 @@ const NAV_ITEMS: NavItem[] = [
   { id: "dispositivos", label: "Dispositivos", icon: Cpu, roles: ["ADMIN", "EVALUADOR", "INVESTIGADOR"] },
   { id: "investigacion", label: "Investigación", icon: FlaskConical, roles: ["ADMIN", "INVESTIGADOR"] },
   { id: "reportes", label: "Reportes", icon: FileText, roles: ["ADMIN", "EVALUADOR"] },
+  // Importación de evaluaciones históricas desde CSV/Excel (tanda 8).
+  { id: "importar", label: "Importar históricos", icon: FileUp, roles: ["ADMIN", "EVALUADOR"] },
   { id: "ajustes", label: "Ajustes / Usuarios", icon: Settings, roles: ["ADMIN"] },
 ];
 
@@ -323,6 +327,8 @@ function renderSection(s: Section) {
       return <InvestigacionSection />;
     case "reportes":
       return <ReportesSection />;
+    case "importar":
+      return <ImportarSection />;
     case "ajustes":
       return <AjustesSection />;
     default:

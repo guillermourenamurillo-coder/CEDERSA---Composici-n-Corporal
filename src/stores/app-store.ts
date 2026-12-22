@@ -12,6 +12,7 @@ export type Section =
   | "dispositivos"
   | "investigacion"
   | "reportes"
+  | "importar"
   | "ajustes";
 
 interface AppState {

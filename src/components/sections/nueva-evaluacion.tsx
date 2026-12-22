@@ -814,8 +814,6 @@ function NuevaEvaluacionInner() {
                 <SelectTrigger><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="MANUAL">Ingreso manual</SelectItem>
-                  <SelectItem value="CSV">Importar CSV (exportación InBody)</SelectItem>
-                  <SelectItem value="XLSX">Importar Excel (exportación InBody)</SelectItem>
                   <SelectItem value="API">API oficial InBody</SelectItem>
                   <SelectItem value="USB">InBody 230 por USB (Chrome/Edge)</SelectItem>
                 </SelectContent>
@@ -961,13 +959,21 @@ function NuevaEvaluacionInner() {
                 </AlertDescription>
               </Alert>
             )}
-            {(dataOrigin === "CSV" || dataOrigin === "XLSX") && (
+            {/* Tanda 8: la importación de CSV/Excel salió de este asistente
+                (antes era un callejón sin salida) y vive en su propia sección,
+                con vista previa y la fecha real de cada evaluación. */}
+            {dataOrigin === "MANUAL" && (
               <Alert>
                 <FileDown className="w-4 h-4" />
-                <AlertTitle>Plantilla de importación</AlertTitle>
-                <AlertDescription>
-                  Descargue la <a className="underline" href="/inbody-template.csv" download>plantilla CSV de ejemplo</a>{" "}
-                  para ver los campos reconocidos por el parser. Puede importar el archivo más tarde desde la sección Reportes.
+                <AlertTitle>¿Evaluaciones anteriores en un archivo?</AlertTitle>
+                <AlertDescription className="flex flex-col items-start gap-2">
+                  <span>
+                    Para traer evaluaciones hechas antes desde un archivo CSV o Excel, use la
+                    sección Importar históricos.
+                  </span>
+                  <Button size="sm" variant="outline" className="w-fit" onClick={() => setSection("importar")}>
+                    Ir a Importar históricos
+                  </Button>
                 </AlertDescription>
               </Alert>
             )}

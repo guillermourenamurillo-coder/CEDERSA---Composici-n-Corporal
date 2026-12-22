@@ -7,6 +7,7 @@ import { ageAt, appDayStartUtc } from "@/lib/age";
 import { normalizeSearchText, matchesAllWords } from "@/lib/search";
 import { parseMeasurementBody } from "@/lib/measurements/validate";
 import { effectiveConsentStatesForParticipants } from "@/lib/consent-server";
+import { isProvenance, provenanceFromDataOrigin } from "@/lib/provenance";
 
 // GET /api/measurements — listado paginado de evaluaciones.
 // ============================================================================
@@ -298,6 +299,12 @@ export async function POST(req: NextRequest) {
       inbodySegmentalLean: body.inbodySegmentalLean || null,
       inbodyRawJson: body.inbodyRawJson || null,
       dataOrigin: body.dataOrigin || "MANUAL",
+      // Procedencia (tanda 8): la que envía el cliente si es válida; si no,
+      // la deducida del modo de ingreso (USB → USB en vivo, manual → manual
+      // en vivo).
+      provenance: isProvenance(body.provenance)
+        ? body.provenance
+        : provenanceFromDataOrigin(body.dataOrigin || "MANUAL"),
       equationId: eqId,
       calcResistanceIndex,
       calcTBW,

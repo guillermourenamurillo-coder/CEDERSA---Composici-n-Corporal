@@ -3,10 +3,26 @@ import type { Equation } from "@prisma/client";
 import { db } from "@/lib/db";
 import { getAppSession, forbiddenResponse, unauthorizedResponse } from "@/lib/permissions";
 import { equationIncompatibilityReason, type ExcludeReason } from "@/lib/equations/selector";
-import { ageAt } from "@/lib/age";
+import { ageAt, appDayStartUtc } from "@/lib/age";
+import { normalizeSearchText, matchesAllWords } from "@/lib/search";
 import { parseMeasurementBody } from "@/lib/measurements/validate";
 import { effectiveConsentStatesForParticipants } from "@/lib/consent-server";
 
+// GET /api/measurements — listado paginado de evaluaciones.
+// ============================================================================
+// Solo ADMIN y EVALUADOR (el listado muestra nombres y fichas; INVESTIGADOR
+// es un rol de datos anónimos). Parámetros, todos opcionales:
+//  - page / pageSize: paginación (por defecto 50, máximo 100) con el total
+//    para los controles Anterior/Siguiente de Reportes.
+//  - participantId: solo las evaluaciones de esa ficha.
+//  - q: búsqueda por nombre, código interno o correo (reglas institucionales
+//    de src/lib/search.ts: sin mayúsculas ni tildes, palabras en cualquier
+//    orden). Se resuelve en el servidor, igual que el filtro del cliente.
+//  - from / to: rango de fechas AAAA-MM-DD (días calendario en hora de Costa
+//    Rica) sobre measuredAt.
+//  - includeVoided=true: incluye las evaluaciones anuladas (exclusivo del
+//    ADMIN; el EVALUADOR conserva el filtro por defecto y nunca las ve).
+// ============================================================================
 export async function GET(req: NextRequest) {
   const user = await getAppSession();
   if (!user) return unauthorizedResponse();
@@ -15,8 +31,13 @@ export async function GET(req: NextRequest) {
   if (user.role !== "ADMIN" && user.role !== "EVALUADOR") return forbiddenResponse();
   const url = new URL(req.url);
   const participantId = url.searchParams.get("participantId");
-  const where: any = {};
-  if (participantId) where.participantId = participantId;
+  const q = (url.searchParams.get("q") || "").trim();
+  const fromParam = url.searchParams.get("from");
+  const toParam = url.searchParams.get("to");
+  // «Mostrar anuladas» (tanda 7): solo el ADMIN puede pedirlas. El EVALUADOR
+  // conserva en silencio el filtro por defecto (nunca ve anuladas).
+  const includeVoided =
+    url.searchParams.get("includeVoided") === "true" && user.role === "ADMIN";
 
   // Paginación: ?page y ?pageSize (por defecto 50, máximo 100), con el
   // total para los controles Anterior/Siguiente de Reportes. Así ya no se
@@ -26,6 +47,74 @@ export async function GET(req: NextRequest) {
     100,
     Math.max(1, parseInt(url.searchParams.get("pageSize") || "50", 10) || 50)
   );
+
+  // Anuladas: por defecto quedan fuera del listado (tanda 7). Con el filtro
+  // del ADMIN no se filtran (la respuesta trae voided/voidedAt/voidReason/
+  // voidedBy para mostrarlos en la fila).
+  const where: any = {};
+  if (!includeVoided) where.voided = false;
+  if (participantId) where.participantId = participantId;
+
+  // Rango de fechas: días calendario en la zona institucional (hora CR).
+  // from = desde la 00:00 de ese día; to = hasta antes de la 00:00 del día
+  // siguiente. Formato estricto AAAA-MM-DD.
+  const parseDay = (value: string | null) => {
+    if (!value) return null;
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+    if (!m) return null;
+    const day = { year: Number(m[1]), month: Number(m[2]), day: Number(m[3]) };
+    if (day.month < 1 || day.month > 12 || day.day < 1 || day.day > 31) return null;
+    return day;
+  };
+  const fromDay = parseDay(fromParam);
+  const toDay = parseDay(toParam);
+  if ((fromParam && !fromDay) || (toParam && !toDay)) {
+    return Response.json(
+      { error: "Filtro de fecha no válido: use AAAA-MM-DD." },
+      { status: 400 }
+    );
+  }
+  const measuredAt: any = {};
+  if (fromDay) measuredAt.gte = appDayStartUtc(fromDay.year, fromDay.month, fromDay.day);
+  if (toDay) measuredAt.lt = appDayStartUtc(toDay.year, toDay.month, toDay.day + 1);
+  if (Object.keys(measuredAt).length > 0) where.measuredAt = measuredAt;
+
+  // Búsqueda q (reglas institucionales de src/lib/search.ts): se cargan las
+  // fichas y se filtran en memoria (la tabla de participantes del centro es
+  // acotada), igual que hace el filtro del cliente. Sin coincidencias se
+  // devuelve la respuesta vacía con la misma forma.
+  if (q) {
+    const participants = await db.participant.findMany({
+      select: { id: true, fullName: true, internalId: true, email: true },
+    });
+    const matchedIds = participants
+      .filter((p) =>
+        matchesAllWords(
+          [
+            normalizeSearchText(p.fullName),
+            normalizeSearchText(p.internalId),
+            normalizeSearchText(p.email ?? ""),
+          ],
+          q
+        )
+      )
+      .map((p) => p.id);
+    const empty = {
+      measurements: [],
+      total: 0,
+      page,
+      pageSize,
+      totalPages: 1,
+    };
+    if (matchedIds.length === 0) return Response.json(empty);
+    // Si además vino participantId: solo cuenta si está entre las fichas que
+    // coinciden con la búsqueda; si no, no hay resultados.
+    if (participantId && !matchedIds.includes(participantId)) {
+      return Response.json(empty);
+    }
+    if (!participantId) where.participantId = { in: matchedIds };
+  }
+
   const [total, measurements] = await Promise.all([
     db.measurement.count({ where }),
     db.measurement.findMany({
@@ -36,6 +125,9 @@ export async function GET(req: NextRequest) {
         device: true,
         equation: true,
         evaluator: { select: { id: true, name: true, email: true } },
+        // Con «Mostrar anuladas» se incluye quién anuló (para la fila); en
+        // el listado normal las anuladas no existen y no se consulta.
+        ...(includeVoided ? { voidedBy: { select: { id: true, name: true } } } : {}),
       },
       skip: (page - 1) * pageSize,
       take: pageSize,

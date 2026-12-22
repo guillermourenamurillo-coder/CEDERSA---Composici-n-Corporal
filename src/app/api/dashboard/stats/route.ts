@@ -20,10 +20,11 @@ export async function GET() {
   const startMonth = appMonthStartUtc(now);
 
   const [todayCount, monthCount, participantsCount, measurementsCount, devicesCount] = await Promise.all([
-    db.measurement.count({ where: { measuredAt: { gte: startToday } } }),
-    db.measurement.count({ where: { measuredAt: { gte: startMonth } } }),
+    // Las evaluaciones anuladas no cuentan (tanda 7).
+    db.measurement.count({ where: { measuredAt: { gte: startToday }, voided: false } }),
+    db.measurement.count({ where: { measuredAt: { gte: startMonth }, voided: false } }),
     db.participant.count(),
-    db.measurement.count(),
+    db.measurement.count({ where: { voided: false } }),
     db.device.count(),
   ]);
 
@@ -51,8 +52,9 @@ export async function GET() {
     _count: true,
   });
 
-  // Últimas evaluaciones
+  // Últimas evaluaciones (las anuladas no cuentan, tanda 7).
   const recent = await db.measurement.findMany({
+    where: { voided: false },
     orderBy: { measuredAt: "desc" },
     take: 6,
     include: {

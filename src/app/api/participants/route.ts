@@ -22,7 +22,6 @@ export async function GET() {
   const participants = await db.participant.findMany({
     orderBy: { createdAt: "desc" },
     include: {
-      _count: { select: { measurements: true } },
       consentRecords: {
         where: { kind: "INVESTIGACION" },
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
@@ -34,12 +33,23 @@ export async function GET() {
       },
     },
   });
+  // Conteo de evaluaciones vigentes (las anuladas no cuentan, tanda 7): mismo
+  // _count de antes, pero filtrado, para no cambiar la forma de la respuesta.
+  const activeCounts = await db.measurement.groupBy({
+    by: ["participantId"],
+    where: { voided: false },
+    _count: { _all: true },
+  });
+  const countByParticipant = new Map(
+    activeCounts.map((r) => [r.participantId, r._count._all])
+  );
   // Estados efectivos (SERVICIO, INVESTIGACIÓN y CORREO) de cada ficha,
   // incluyendo el consentimiento electrónico de la cuenta vinculada.
   const states = await effectiveConsentStatesForParticipants(participants);
   return Response.json(
     participants.map((p) => ({
       ...p,
+      _count: { measurements: countByParticipant.get(p.id) ?? 0 },
       consentState:
         states.get(p.id) ?? { servicio: null, investigacion: null, correo: null },
     }))

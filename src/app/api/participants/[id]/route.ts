@@ -20,7 +20,9 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
   const p = await db.participant.findUnique({
     where: { id },
     include: {
+      // Las evaluaciones anuladas no se listan en la ficha (tanda 7).
       measurements: {
+        where: { voided: false },
         orderBy: { measuredAt: "asc" },
         include: { device: true, equation: true },
       },

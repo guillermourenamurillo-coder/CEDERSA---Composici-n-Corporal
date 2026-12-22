@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useMemo, useRef, type Ref } from "react";
 import { useSession } from "next-auth/react";
+import { useQueryClient } from "@tanstack/react-query";
 import { useApiQuery } from "@/hooks/use-api-query";
 import {
   Card,
@@ -51,6 +52,7 @@ import {
   FileDown,
   Usb,
   AlertTriangle,
+  ChevronDown,
 } from "lucide-react";
 import { useAppStore } from "@/stores/app-store";
 import { AccessRestricted } from "@/components/access-restricted";
@@ -59,6 +61,9 @@ import { ParticipantPicker } from "@/components/participant-picker";
 import {
   missingReportFields,
   reportGapsWarning,
+  profileForDevice,
+  GENERIC_RXC_PROFILE,
+  type ReportField,
 } from "@/lib/report/device-profiles";
 import { QualityBadge, InBodyBadge, CalculatedBadge, fmt } from "./_shared";
 import { InBodyUsbPanel, type InBodyUsbResult } from "./inbody-usb-panel";
@@ -135,6 +140,10 @@ const STEPS = [
   "Guardar",
 ];
 
+// Opción «Otro» del selector de dispositivo (tanda 7): el equipo con que se
+// midió no está registrado y se ingresa a mano (fabricante y modelo).
+const OTRO_DEVICE = "__otro__";
+
 const CHECKLIST_FIELDS = [
   { key: "hydrated", label: "Hidratado adecuadamente", bad: false },
   { key: "recentExercise", label: "Ejercicio intenso en las últimas 4 horas", bad: true },
@@ -164,9 +173,16 @@ export function NuevaEvaluacionSection() {
 
 function NuevaEvaluacionInner() {
   const { selectedParticipantId, selectParticipant, setSection } = useAppStore();
+  // Invalida la lista de dispositivos tras registrar un equipo «Otro» (tanda 7).
+  const queryClient = useQueryClient();
   const [step, setStep] = useState(0);
   const [participantId, setParticipantId] = useState<string>(selectedParticipantId || "");
   const [deviceId, setDeviceId] = useState<string>("");
+  // Opción «Otro» del selector de dispositivo (tanda 7): fabricante y
+  // modelo del equipo con que se midió cuando no está registrado. Se
+  // busca o crea al guardar la evaluación, sin duplicar.
+  const [otroFabricante, setOtroFabricante] = useState("");
+  const [otroModelo, setOtroModelo] = useState("");
   const [dataOrigin, setDataOrigin] = useState<string>("MANUAL");
   // Descarga del PDF del reporte en la pantalla final.
   const [downloadingPdf, setDownloadingPdf] = useState(false);
@@ -269,7 +285,8 @@ function NuevaEvaluacionInner() {
   // Selección automática del dispositivo según el origen de los datos:
   // con USB se usa el InBody 230 registrado; con otros orígenes, si solo
   // hay un dispositivo, se preselecciona. Al cambiar el origen se
-  // recalcula y se limpia el deviceId que ya no corresponda.
+  // recalcula y se limpia el deviceId que ya no corresponda (la opción
+  // «Otro» se conserva: no es un id de la lista, pero es válida).
   useEffect(() => {
     setDeviceId((cur) => {
       if (dataOrigin === "USB") {
@@ -277,7 +294,7 @@ function NuevaEvaluacionInner() {
         return inbody230Devices.some((d) => d.id === cur) ? cur : "";
       }
       if (devicesArr.length === 1) return devicesArr[0].id;
-      return !cur || devicesArr.some((d) => d.id === cur) ? cur : "";
+      return !cur || cur === OTRO_DEVICE || devicesArr.some((d) => d.id === cur) ? cur : "";
     });
     setShowDeviceSelect(false);
     // deviceId entra en las dependencias para que el reinicio del formulario
@@ -461,6 +478,19 @@ function NuevaEvaluacionInner() {
     return reportGapsWarning(missing);
   }, [devicesArr, deviceId, bia, usbExtras, equationId, computed]);
 
+  // Perfil del equipo elegido (tanda 7): qué campos imprime la hoja de ese
+  // equipo. Mismo perfil que usa el reporte PDF (device-profiles.ts): p.
+  // ej. el InBody 230 imprime composición e impedancias segmentarias
+  // (20 y 100 kHz), no R/Xc ni ángulo de fase globales. Con «Otro» se
+  // usa el perfil genérico de R/Xc.
+  const stepDeviceProfile = useMemo(() => {
+    if (deviceId === OTRO_DEVICE) return GENERIC_RXC_PROFILE;
+    const dev = devicesArr.find((d) => d.id === deviceId);
+    return dev ? profileForDevice(dev) : GENERIC_RXC_PROFILE;
+  }, [deviceId, devicesArr]);
+  const profileHas = (field: ReportField) =>
+    stepDeviceProfile.expected.some((e) => e.field === field);
+
   // Descarga del reporte PDF de la evaluación recién guardada: usa el id de
   // la medición guardada (nunca el nombre) y el nombre de archivo que fija el
   // servidor (CEDERSA_<código interno>_<fecha>.pdf).
@@ -500,49 +530,68 @@ function NuevaEvaluacionInner() {
     // Doble guardado: si ya se guardó (o hay un guardado en curso), esta
     // función no hace nada. La pantalla final solo se alcanza una vez y el
     // botón queda deshabilitado; esto cubre además rellamadas accidentales
-    // (p. ej. doble clic antes del repintado o Enter en el diálogo).
+    // (p. ej. doble clic antes del repintado o Enter en el diálogo). El
+    // dispositivo se valida en el paso 1 (id real u opción «Otro» completa).
     if (savedId || saving) return;
-    if (!participant || !deviceId) {
+    if (!participant) {
       toast.error("Faltan datos obligatorios");
       return;
     }
-    const body: any = {
-      participantId,
-      deviceId,
-      // Fecha de la medición: por USB se registra cuándo CEDERSA recibió el
-      // resultado (o cuándo se pulsó Aplicar), nunca la hora de guardar ni el
-      // reloj del InBody (que se conserva sin cambios en inbodyRawJson).
-      measuredAt:
-        dataOrigin === "USB" && usbMeasuredAt
-          ? usbMeasuredAt
-          : new Date().toISOString(),
-      ...Object.fromEntries(
-        Object.entries(bia).filter(([, v]) => v !== "").map(([k, v]) => [k, Number(v)])
-      ),
-      // El InBody 230 por USB mide a 20 y 100 kHz (impedancias segmentarias);
-      // no hay una frecuencia única de cuerpo entero que reportar: se guarda
-      // null y el reporte muestra las frecuencias del dispositivo.
-      ...(dataOrigin === "USB" ? { frequencyKHz: null } : {}),
-      heightCm: computed?.heightCm,
-      dataOrigin,
-      // Campos extendidos que solo entrega la lectura directa por USB.
-      ...(dataOrigin === "USB" && usbExtras
-        ? {
-            inbodySegmentalLean: usbExtras.inbodySegmentalLean,
-            multiFreqData: usbExtras.multiFreqData,
-            inbodyRawJson: usbExtras.inbodyRawJson,
-          }
-        : {}),
-      equationId: equationId || null,
-      qualityScore,
-      qualityNotes,
-      conditions: {
-        ...Object.fromEntries(Object.entries(checklist)),
-        notes: qualityNotes || null,
-      },
-    };
     try {
       setSaving(true);
+      // Dispositivo «Otro»: buscar o crear el equipo antes de guardar
+      // (sin duplicar si ya existe uno igual) y usar su id.
+      let deviceToUse = deviceId;
+      if (deviceId === OTRO_DEVICE) {
+        const dev = await fetch("/api/devices/find-or-create", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            manufacturer: otroFabricante.trim(),
+            model: otroModelo.trim(),
+          }),
+        });
+        const d = await dev.json().catch(() => ({}));
+        if (!dev.ok) throw new Error(d.error || "No se pudo registrar el dispositivo");
+        deviceToUse = d.id;
+        // El equipo queda en la lista para la próxima evaluación.
+        queryClient.invalidateQueries({ queryKey: ["/api/devices"] });
+      }
+      const body: any = {
+        participantId,
+        deviceId: deviceToUse,
+        // Fecha de la medición: por USB se registra cuándo CEDERSA recibió el
+        // resultado (o cuándo se pulsó Aplicar), nunca la hora de guardar ni el
+        // reloj del InBody (que se conserva sin cambios en inbodyRawJson).
+        measuredAt:
+          dataOrigin === "USB" && usbMeasuredAt
+            ? usbMeasuredAt
+            : new Date().toISOString(),
+        ...Object.fromEntries(
+          Object.entries(bia).filter(([, v]) => v !== "").map(([k, v]) => [k, Number(v)])
+        ),
+        // El InBody 230 por USB mide a 20 y 100 kHz (impedancias segmentarias);
+        // no hay una frecuencia única de cuerpo entero que reportar: se guarda
+        // null y el reporte muestra las frecuencias del dispositivo.
+        ...(dataOrigin === "USB" ? { frequencyKHz: null } : {}),
+        heightCm: computed?.heightCm,
+        dataOrigin,
+        // Campos extendidos que solo entrega la lectura directa por USB.
+        ...(dataOrigin === "USB" && usbExtras
+          ? {
+              inbodySegmentalLean: usbExtras.inbodySegmentalLean,
+              multiFreqData: usbExtras.multiFreqData,
+              inbodyRawJson: usbExtras.inbodyRawJson,
+            }
+          : {}),
+        equationId: equationId || null,
+        qualityScore,
+        qualityNotes,
+        conditions: {
+          ...Object.fromEntries(Object.entries(checklist)),
+          notes: qualityNotes || null,
+        },
+      };
       const r = await fetch("/api/measurements", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -579,6 +628,8 @@ function NuevaEvaluacionInner() {
     setDataOrigin("MANUAL");
     setChecklist({});
     setQualityNotes("");
+    setOtroFabricante("");
+    setOtroModelo("");
     setBia({
       weightKg: "",
       heightCm: "",
@@ -632,16 +683,18 @@ function NuevaEvaluacionInner() {
       case 0:
         return !!participantId;
       case 1:
-        return !!deviceId && !(dataOrigin === "USB" && !serialSupported);
+        return (
+          (deviceId === OTRO_DEVICE
+            ? otroFabricante.trim() !== "" && otroModelo.trim() !== ""
+            : !!deviceId) && !(dataOrigin === "USB" && !serialSupported)
+        );
       case 2:
         return true;
       case 3:
-        // El InBody 230 por USB no entrega R/Z globales: basta el peso del equipo.
-        return !!(
-          bia.resistanceR ||
-          bia.impedanceZ ||
-          (dataOrigin === "USB" && bia.weightKg)
-        );
+        // Obligatorios solo peso y estatura (tanda 7): la estatura puede
+        // venir de la ficha. Los valores eléctricos y de composición son
+        // opcionales según lo que imprima la hoja del equipo.
+        return !!(bia.weightKg && (bia.heightCm || participant?.heightCm));
       default:
         return true;
     }
@@ -769,7 +822,12 @@ function NuevaEvaluacionInner() {
               </Select>
             </div>
             <div>
-              <Label>Dispositivo</Label>
+              <Label>¿Con qué equipo se midió?</Label>
+              <p className="text-xs text-muted-foreground">
+                Indica de qué equipo salieron los datos: el ingreso manual solo
+                significa que los valores se digitaron a mano. Si el equipo no
+                está en la lista, elija «Otro».
+              </p>
               {devicesLoading ? (
                 <p className="text-sm text-muted-foreground px-1 py-2">Cargando dispositivos...</p>
               ) : dataOrigin === "USB" ? (
@@ -832,16 +890,45 @@ function NuevaEvaluacionInner() {
                   </button>
                 </div>
               ) : (
-                <Select value={deviceId} onValueChange={setDeviceId}>
-                  <SelectTrigger><SelectValue placeholder="Seleccione un dispositivo" /></SelectTrigger>
-                  <SelectContent>
-                    {devicesArr.map((d) => (
-                      <SelectItem key={d.id} value={d.id}>
-                        {d.manufacturer} {d.model} ({d.biaType})
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                <>
+                  <Select value={deviceId} onValueChange={setDeviceId}>
+                    <SelectTrigger><SelectValue placeholder="Seleccione un dispositivo" /></SelectTrigger>
+                    <SelectContent>
+                      {devicesArr.map((d) => (
+                        <SelectItem key={d.id} value={d.id}>
+                          {d.manufacturer} {d.model} ({d.biaType})
+                        </SelectItem>
+                      ))}
+                      {/* Opción «Otro» (tanda 7): registrar el equipo al
+                          guardar, con fabricante y modelo. */}
+                      <SelectItem value={OTRO_DEVICE}>Otro — registrar equipo…</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  {deviceId === OTRO_DEVICE && (
+                    <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="space-y-1">
+                        <Label className="text-xs text-muted-foreground">Fabricante *</Label>
+                        <Input
+                          value={otroFabricante}
+                          onChange={(e) => setOtroFabricante(e.target.value)}
+                          placeholder="p. ej. Tanita"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <Label className="text-xs text-muted-foreground">Modelo *</Label>
+                        <Input
+                          value={otroModelo}
+                          onChange={(e) => setOtroModelo(e.target.value)}
+                          placeholder="p. ej. BC-418"
+                        />
+                      </div>
+                      <p className="sm:col-span-2 text-[11px] text-muted-foreground">
+                        El equipo se registra al guardar la evaluación (sin duplicar si ya
+                        existe uno igual) y queda en la lista para las próximas.
+                      </p>
+                    </div>
+                  )}
+                </>
               )}
             </div>
             {dataOrigin === "USB" && serialSupported && (
@@ -936,7 +1023,9 @@ function NuevaEvaluacionInner() {
           <CardHeader>
             <CardTitle className="text-base">Datos de bioimpedancia</CardTitle>
             <CardDescription>
-              Ingrese los valores eléctricos y, si los tiene, los propietarios de InBody.
+              Solo el peso y la estatura son obligatorios. Los campos visibles
+              corresponden a lo que el equipo seleccionado imprime en su hoja
+              de resultados.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-5">
@@ -951,53 +1040,99 @@ function NuevaEvaluacionInner() {
                 onResult={handleUsbResult}
               />
             )}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              <NumField label="Peso (kg)" value={bia.weightKg} onChange={(v) => setBia({ ...bia, weightKg: v })} />
-              <NumField label="Altura (cm)" value={bia.heightCm} onChange={(v) => setBia({ ...bia, heightCm: v })} placeholder={participant?.heightCm ? String(participant.heightCm) : ""} />
-              <NumField label="Resistencia R (ohm)" value={bia.resistanceR} onChange={(v) => setBia({ ...bia, resistanceR: v })} />
-              <NumField label="Reactancia Xc (ohm)" value={bia.reactanceXc} onChange={(v) => setBia({ ...bia, reactanceXc: v })} />
-              <NumField label="Impedancia Z (ohm)" value={bia.impedanceZ} onChange={(v) => setBia({ ...bia, impedanceZ: v })} />
-              <NumField label="Ángulo de fase (°)" value={bia.phaseAngleDeg} onChange={(v) => setBia({ ...bia, phaseAngleDeg: v })} />
-              <NumField
-                label="Frecuencia (kHz)"
-                value={bia.frequencyKHz}
-                onChange={(v) => {
-                  // Edición manual: a partir de aquí los cambios de
-                  // dispositivo no sobreescriben la frecuencia.
-                  frequencyEditedRef.current = true;
-                  setBia({ ...bia, frequencyKHz: v });
-                }}
-              />
-            </div>
-            <Separator />
+            {/* Composición (de la hoja): peso y estatura obligatorios; el
+                resto solo si el perfil del equipo los imprime. */}
             <div>
-              <h4 className="text-sm font-semibold mb-1 flex items-center gap-2">
-                <InBodyBadge /> Valores propietarios InBody (opcional)
-              </h4>
+              <h4 className="text-sm font-semibold mb-1">Composición (de la hoja)</h4>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-2">
-                <NumField label="Masa muscular (kg)" value={bia.inbodyMuscleMass} onChange={(v) => setBia({ ...bia, inbodyMuscleMass: v })} />
-                <NumField label="Masa grasa (kg)" value={bia.inbodyFatMass} onChange={(v) => setBia({ ...bia, inbodyFatMass: v })} />
-                <NumField label="% Grasa" value={bia.inbodyFatPercent} onChange={(v) => setBia({ ...bia, inbodyFatPercent: v })} />
                 <NumField
-                  label="Grasa visceral"
-                  value={bia.inbodyVisceralFat}
-                  onChange={(v) => setBia({ ...bia, inbodyVisceralFat: v })}
-                  inputRef={visceralFatRef}
-                  hint={
-                    dataOrigin === "USB"
-                      ? "No llega por USB: anótela desde la pantalla del InBody al terminar la medición (la pantalla cambia rápido)."
-                      : undefined
-                  }
+                  label="Peso (kg) *"
+                  value={bia.weightKg}
+                  onChange={(v) => setBia({ ...bia, weightKg: v })}
+                  hint="Peso al momento de la medición; en la hoja aparece como «Peso» o «Weight»."
                 />
-                <NumField label="Agua total (L)" value={bia.inbodyTBW} onChange={(v) => setBia({ ...bia, inbodyTBW: v })} />
-                <NumField label="Agua extracel. (L)" value={bia.inbodyECW} onChange={(v) => setBia({ ...bia, inbodyECW: v })} />
-                <NumField label="Agua intracel. (L)" value={bia.inbodyICW} onChange={(v) => setBia({ ...bia, inbodyICW: v })} />
+                <NumField
+                  label="Altura (cm) *"
+                  value={bia.heightCm}
+                  onChange={(v) => setBia({ ...bia, heightCm: v })}
+                  placeholder={participant?.heightCm ? String(participant.heightCm) : ""}
+                  hint="Estatura con la que se midió; si se deja vacía se usa la registrada en la ficha."
+                />
+                {profileHas("smm") && (
+                  <NumField label="Masa muscular (kg)" value={bia.inbodyMuscleMass} onChange={(v) => setBia({ ...bia, inbodyMuscleMass: v })} hint="Masa musculoesquelética; en la hoja InBody figura como «Masa Musculoesquelética» o «SMM»." />
+                )}
+                {profileHas("fatMass") && (
+                  <NumField label="Masa grasa (kg)" value={bia.inbodyFatMass} onChange={(v) => setBia({ ...bia, inbodyFatMass: v })} hint="En la hoja InBody figura como «Masa grasa» o «BFM»." />
+                )}
+                {profileHas("fatPercent") && (
+                  <NumField label="% Grasa" value={bia.inbodyFatPercent} onChange={(v) => setBia({ ...bia, inbodyFatPercent: v })} hint="Porcentaje de grasa corporal; en la hoja figura como «% grasa corporal» o «PBF»." />
+                )}
+                {profileHas("visceralFat") && (
+                  <NumField
+                    label="Grasa visceral"
+                    value={bia.inbodyVisceralFat}
+                    onChange={(v) => setBia({ ...bia, inbodyVisceralFat: v })}
+                    inputRef={visceralFatRef}
+                    hint={
+                      dataOrigin === "USB"
+                        ? "No llega por USB: anótela desde la pantalla del InBody al terminar la medición (la pantalla cambia rápido)."
+                        : "Nivel de grasa visceral; en la hoja figura como «grasa visceral» o «VFA»."
+                    }
+                  />
+                )}
+                {profileHas("tbw") && (
+                  <NumField label="Agua total (L)" value={bia.inbodyTBW} onChange={(v) => setBia({ ...bia, inbodyTBW: v })} hint="Agua corporal total; en la hoja figura como «agua corporal total» o «TBW»." />
+                )}
               </div>
             </div>
-            {computed?.ri && (
+            <Separator />
+            {/* Bioimpedancia eléctrica: plegable y opcional; solo si el
+                perfil del equipo imprime valores eléctricos globales. */}
+            {profileHas("resistance") || profileHas("reactance") || profileHas("phaseAngle") ? (
+              <div>
+                <Collapsible defaultOpen={false}>
+                  <CollapsibleTrigger className="group flex w-full items-center justify-between text-sm font-semibold">
+                    <span>Bioimpedancia eléctrica (avanzado, opcional)</span>
+                    <ChevronDown className="w-4 h-4 transition-transform group-data-[state=open]:rotate-180" />
+                  </CollapsibleTrigger>
+                  <CollapsibleContent>
+                    <p className="mt-2 text-xs text-muted-foreground">
+                      Valores eléctricos globales que imprime la hoja de algunos equipos. Son
+                      opcionales: sin ellos, las ecuaciones que los requieren quedan marcadas
+                      «no calculable» y la evaluación se guarda de todos modos.
+                    </p>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-3">
+                      <NumField label="Resistencia R (ohm)" value={bia.resistanceR} onChange={(v) => setBia({ ...bia, resistanceR: v })} hint="Oposición del cuerpo al paso de la corriente; en la hoja suele figurar como «R» o «Resistencia»." />
+                      <NumField label="Reactancia Xc (ohm)" value={bia.reactanceXc} onChange={(v) => setBia({ ...bia, reactanceXc: v })} hint="Componente capacitivo de las membranas celulares; suele figurar como «Xc» o «Reactancia»." />
+                      <NumField label="Impedancia Z (ohm)" value={bia.impedanceZ} onChange={(v) => setBia({ ...bia, impedanceZ: v })} hint="Magnitud total del vector eléctrico; suele figurar como «Z» o «Impedancia». Si la hoja solo trae R y Xc, déjela vacía." />
+                      <NumField label="Ángulo de fase (°)" value={bia.phaseAngleDeg} onChange={(v) => setBia({ ...bia, phaseAngleDeg: v })} hint="Relación entre Xc y R; figura como «ángulo de fase». Si la hoja no lo trae y hay R y Xc, la app lo calcula." />
+                      <NumField
+                        label="Frecuencia (kHz)"
+                        value={bia.frequencyKHz}
+                        onChange={(v) => {
+                          // Edición manual: a partir de aquí los cambios de
+                          // dispositivo no sobreescriben la frecuencia.
+                          frequencyEditedRef.current = true;
+                          setBia({ ...bia, frequencyKHz: v });
+                        }}
+                        hint="Frecuencia de la corriente del equipo (los de frecuencia única suelen medir a 50 kHz). Déjela vacía si no la encuentra."
+                      />
+                    </div>
+                  </CollapsibleContent>
+                </Collapsible>
+                {computed?.ri && (
+                  <div className="text-xs text-muted-foreground bg-muted/50 p-2 rounded mt-3">
+                    Índice de resistencia H²/R = <strong>{computed.ri.toFixed(1)}</strong> cm²/ohm ·
+                    Ángulo de fase calculado = <strong>{computed.pa !== null ? computed.pa.toFixed(2) : "—"}°</strong>
+                  </div>
+                )}
+              </div>
+            ) : (
               <div className="text-xs text-muted-foreground bg-muted/50 p-2 rounded">
-                Índice de resistencia H²/R = <strong>{computed.ri.toFixed(1)}</strong> cm²/ohm ·
-                Ángulo de fase calculado = <strong>{computed.pa !== null ? computed.pa.toFixed(2) : "—"}°</strong>
+                Según el perfil de {stepDeviceProfile.label} en CEDERSA, la hoja de este equipo no
+                trae R, Xc ni ángulo de fase globales (sus impedancias son segmentarias, a 20 y
+                100 kHz, y se registran al leer por USB). Esta medición se guardará sin valores
+                eléctricos globales.
               </div>
             )}
           </CardContent>
@@ -1031,11 +1166,16 @@ function NuevaEvaluacionInner() {
               <Select value={equationId} onValueChange={setEquationId}>
                 <SelectTrigger><SelectValue placeholder="Seleccione una ecuación" /></SelectTrigger>
                 <SelectContent>
-                  {equationsArr.map((e) => (
-                    <SelectItem key={e.id} value={e.id}>
-                      {e.name} ({e.year})
-                    </SelectItem>
-                  ))}
+                  {equationsArr.map((e) => {
+                    const nc = selection?.excluded?.find(
+                      (x) => x.id === e.id && x.reason === "variables"
+                    );
+                    return (
+                      <SelectItem key={e.id} value={e.id}>
+                        {e.name} ({e.year}){nc ? " — no calculable" : ""}
+                      </SelectItem>
+                    );
+                  })}
                 </SelectContent>
               </Select>
               {selection?.recommended && (
@@ -1054,12 +1194,35 @@ function NuevaEvaluacionInner() {
                   </CollapsibleTrigger>
                   <CollapsibleContent>
                     <ul className="mt-2 space-y-1 text-xs text-muted-foreground list-disc pl-4">
-                      {selection.excluded.map((x) => (
-                        <li key={x.id}>
-                          {x.name} — {motivoExclusion(x.reason)}
-                          {x.detail ? ` (${x.detail})` : ""}
-                        </li>
-                      ))}
+                      {selection.excluded.map((x) => {
+                        const eq = equationsArr.find((e) => e.id === x.id);
+                        const missing =
+                          x.reason === "variables" && eq
+                            ? eq.variablesRequired
+                                .split(",")
+                                .map((s) => s.trim())
+                                .filter(Boolean)
+                                .filter(
+                                  (v) => !variablesAvailable.includes(v) && !(v === "sexCode")
+                                )
+                                .map(variableLabel)
+                                .join(", ")
+                            : "";
+                        return (
+                          <li key={x.id}>
+                            {x.reason === "variables" ? (
+                              <>
+                                <strong>No calculable</strong> — {x.name}: falta {missing || "alguna variable requerida"}.
+                              </>
+                            ) : (
+                              <>
+                                {x.name} — {motivoExclusion(x.reason)}
+                                {x.detail ? ` (${x.detail})` : ""}
+                              </>
+                            )}
+                          </li>
+                        );
+                      })}
                     </ul>
                   </CollapsibleContent>
                 </Collapsible>
@@ -1101,7 +1264,7 @@ function NuevaEvaluacionInner() {
                 <CardDescription>
                   {selection?.recommended
                     ? `${selection.recommended.authors} (${selection.recommended.year})`
-                    : "Calcule con una ecuación seleccionada."}
+                    : "Sin estimación científica: ninguna ecuación es calculable con los valores ingresados. Puede guardar la evaluación de todos modos."}
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-2">
@@ -1312,6 +1475,25 @@ function NuevaEvaluacionInner() {
       </div>
     </div>
   );
+}
+
+// Traducción corta de las variables de una ecuación para el aviso de
+// «no calculable» (paso Resultados).
+function variableLabel(v: string): string {
+  switch (v) {
+    case "R":
+      return "R (resistencia)";
+    case "Xc":
+      return "Xc (reactancia)";
+    case "height":
+      return "estatura";
+    case "weight":
+      return "peso";
+    case "age":
+      return "edad";
+    default:
+      return v;
+  }
 }
 
 // Motivo breve para la lista plegable de ecuaciones descartadas.

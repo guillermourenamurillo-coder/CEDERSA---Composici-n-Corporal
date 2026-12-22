@@ -13,8 +13,9 @@ import { getResearchPseudonymKey, researchCode, MISSING_KEY_MESSAGE } from "@/li
 // RESEARCH_PSEUDONYM_KEY; sin la variable se responde 503, SIN respaldo en
 // el código). La única fecha que se exporta es el MES (AAAA-MM, hora CR).
 //
-// Alcance de las filas: evaluaciones NO reemplazadas (superseded = false) de
-// fichas con consentimiento de investigación vigente (consentDataUse).
+// Alcance de las filas: evaluaciones NO reemplazadas (superseded = false) y
+// NO anuladas (voided = false, tanda 7) de fichas con consentimiento de
+// investigación vigente (consentDataUse).
 // n_evaluacion y dias_desde_primera se calculan sobre TODAS las evaluaciones
 // no reemplazadas de la persona, INDEPENDIENTE de los filtros aplicados.
 //
@@ -186,7 +187,8 @@ export type ExportMeasurement = Awaited<ReturnType<typeof loadBatch>>[number];
 
 async function loadBatch(cursorId?: string) {
   return db.measurement.findMany({
-    where: { superseded: false },
+    // Las evaluaciones anuladas no se exportan (tanda 7).
+    where: { superseded: false, voided: false },
     select: {
       id: true,
       participantId: true,

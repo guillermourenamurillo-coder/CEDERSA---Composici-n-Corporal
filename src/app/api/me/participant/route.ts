@@ -26,7 +26,9 @@ export async function GET() {
   const participant = await db.participant.findFirst({
     where: { linkedUserId: user.id },
     include: {
+      // Las evaluaciones anuladas no se muestran al usuario (tanda 7).
       measurements: {
+        where: { voided: false },
         orderBy: { measuredAt: "asc" },
         include: { device: true, equation: true, conditions: true },
       },

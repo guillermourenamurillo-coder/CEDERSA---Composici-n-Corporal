@@ -28,6 +28,8 @@ model User {
   // sin --accept-data-loss.
   passwordChangedAt DateTime?
   measurements Measurement[]
+  // Evaluaciones anuladas por esta cuenta (tanda 7).
+  voidedMeasurements Measurement[] @relation("VoidedBy")
   auditLogs    AuditLog[]
   // Consentimientos informados (Ley 8968) — solo campos nuevos, nada se borra.
   consentsGiven    ConsentRecord[] @relation("ConsentGivenBy")
@@ -175,6 +177,17 @@ model Measurement {
   version           Int      @default(1)
   parentVersionId   String? // cadena de correcciones
   superseded        Boolean  @default(false)
+  // Anulación de la evaluación (tanda 7): una evaluación anulada NO se
+  // borra; se marca con motivo y responsable, y desaparece de Reportes
+  // (salvo el filtro del ADMIN), dashboard, evolución, Mi evolución,
+  // exportación de investigación y envío por correo. Es reversible y
+  // ambos cambios quedan en AuditLog. Campos nuevos opcionales o con
+  // valor por defecto: esquema 100 % aditivo (db push sin pérdida).
+  voided     Boolean  @default(false)
+  voidedAt   DateTime?
+  voidedById String?
+  voidedBy   User?    @relation("VoidedBy", fields: [voidedById], references: [id])
+  voidReason String?
   createdAt         DateTime @default(now())
   updatedAt         DateTime @updatedAt
   conditions        MeasurementCondition?
@@ -236,7 +249,7 @@ model AuditLog {
   user          User     @relation(fields: [userId], references: [id])
   measurementId String?
   measurement   Measurement? @relation(fields: [measurementId], references: [id])
-  action        String // CREATE, UPDATE, DELETE, EXPORT, LOGIN
+  action        String // CREATE, UPDATE, DELETE, EXPORT, LOGIN, CONSENT, PASSWORD, EMAIL_REPORT, VOID_MEASUREMENT, UNVOID_MEASUREMENT, LOOKUP
   details       String?
   createdAt     DateTime @default(now())
 }

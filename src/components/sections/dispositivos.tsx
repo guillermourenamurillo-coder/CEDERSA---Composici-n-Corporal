@@ -186,6 +186,8 @@ export function DispositivosSection() {
                       <SelectItem value="SFBIA">SFBIA — frecuencia única</SelectItem>
                       <SelectItem value="MFBIA">MFBIA — multifrecuencia</SelectItem>
                       <SelectItem value="BIS">BIS — espectroscópica</SelectItem>
+                      {/* Equipos registrados desde «Otro» en una evaluación (tanda 7). */}
+                      <SelectItem value="OTRO">OTRO — desconocido</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>

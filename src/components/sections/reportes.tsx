@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useSession } from "next-auth/react";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -20,8 +20,35 @@ import {
 } from "@/components/ui/table";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { toast } from "sonner";
-import { FileText, Download, Loader2, ExternalLink, FileDown, ChevronLeft, ChevronRight, TriangleAlert } from "lucide-react";
+import {
+  FileText,
+  Download,
+  Loader2,
+  ExternalLink,
+  FileDown,
+  ChevronLeft,
+  ChevronRight,
+  TriangleAlert,
+  Search,
+  X,
+  Ban,
+  Undo2,
+} from "lucide-react";
 import { AccessRestricted } from "@/components/access-restricted";
 import { fmt, fmtDate, QualityBadge } from "./_shared";
 import { SendEmailButton } from "@/components/send-email-button";
@@ -50,6 +77,11 @@ interface Measurement {
   inbodyVisceralFat?: number | null;
   inbodyRawJson?: string | null;
   equationId?: string | null;
+  // Anulación (tanda 7): solo llegan con «Mostrar anuladas» del ADMIN.
+  voided?: boolean;
+  voidReason?: string | null;
+  voidedAt?: string | null;
+  voidedBy?: { name: string } | null;
   participant: {
     internalId: string;
     fullName: string;
@@ -82,19 +114,50 @@ export function ReportesSection() {
     return <AccessRestricted required={["ADMIN", "EVALUADOR"]} />;
   }
 
-  return <ReportesInner />;
+  return <ReportesInner isAdmin={role === "ADMIN"} />;
 }
 
-function ReportesInner() {
+function ReportesInner({ isAdmin }: { isAdmin: boolean }) {
   const [generatingId, setGeneratingId] = useState<string | null>(null);
   // Paginación: la API ya no corta en 200; Anterior/Siguiente + total.
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
+  // Buscador y filtros (tanda 7): la búsqueda y la paginación se resuelven
+  // en el servidor (GET /api/measurements). El texto se debounce-a 400 ms.
+  const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [from, setFrom] = useState(""); // AAAA-MM-DD
+  const [to, setTo] = useState(""); // AAAA-MM-DD
+  const [showVoided, setShowVoided] = useState(false); // filtro del ADMIN
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(search.trim()), 400);
+    return () => clearTimeout(t);
+  }, [search]);
+  // Al cambiar cualquier filtro se vuelve a la primera página.
+  useEffect(() => {
+    setPage(1);
+  }, [debouncedSearch, from, to, showVoided]);
 
   const { data, isLoading, refetch } = useQuery<MeasurementsPage>({
-    queryKey: ["measurements-recent", page, pageSize],
+    queryKey: [
+      "measurements-recent",
+      page,
+      pageSize,
+      debouncedSearch,
+      from,
+      to,
+      isAdmin && showVoided,
+    ],
     queryFn: async () => {
-      const r = await fetch(`/api/measurements?page=${page}&pageSize=${pageSize}`);
+      const params = new URLSearchParams();
+      params.set("page", String(page));
+      params.set("pageSize", String(pageSize));
+      if (debouncedSearch) params.set("q", debouncedSearch);
+      if (from) params.set("from", from);
+      if (to) params.set("to", to);
+      // «Mostrar anuladas»: exclusivo del ADMIN; el EVALUADOR nunca la envía.
+      if (isAdmin && showVoided) params.set("includeVoided", "true");
+      const r = await fetch(`/api/measurements?${params.toString()}`);
       if (!r.ok) throw new Error("Error al cargar mediciones");
       return r.json();
     },
@@ -105,8 +168,55 @@ function ReportesInner() {
   const totalPages = data?.totalPages ?? 1;
   const curPage = data?.page ?? page;
   const curSize = data?.pageSize ?? pageSize;
-  const from = total === 0 ? 0 : (curPage - 1) * curSize + 1;
-  const to = Math.min(curPage * curSize, total);
+  const shownFrom = total === 0 ? 0 : (curPage - 1) * curSize + 1;
+  const shownTo = Math.min(curPage * curSize, total);
+  // ¿Hay algún filtro activo? (para el texto de la lista vacía)
+  const filterActive = !!debouncedSearch || !!from || !!to || showVoided;
+
+  // Anulación (tanda 7): solo ADMIN, con motivo obligatorio y confirmación.
+  const [voiding, setVoiding] = useState<Measurement | null>(null);
+  const [voidReason, setVoidReason] = useState("");
+  const [unvoiding, setUnvoiding] = useState<Measurement | null>(null);
+  const [voidBusy, setVoidBusy] = useState(false);
+  async function confirmVoid() {
+    if (!voiding || voidBusy) return;
+    setVoidBusy(true);
+    try {
+      const r = await fetch(`/api/measurements/${voiding.id}/void`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: voidReason }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || "No se pudo anular la evaluación.");
+      toast.success("Evaluación anulada");
+      setVoiding(null);
+      setVoidReason("");
+      refetch();
+    } catch (e: any) {
+      toast.error(e.message);
+    } finally {
+      setVoidBusy(false);
+    }
+  }
+  async function confirmUnvoid() {
+    if (!unvoiding || voidBusy) return;
+    setVoidBusy(true);
+    try {
+      const r = await fetch(`/api/measurements/${unvoiding.id}/unvoid`, {
+        method: "POST",
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || "No se pudo revertir la anulación.");
+      toast.success("Anulación revertida");
+      setUnvoiding(null);
+      refetch();
+    } catch (e: any) {
+      toast.error(e.message);
+    } finally {
+      setVoidBusy(false);
+    }
+  }
 
   async function generatePdf(m: Measurement) {
     setGeneratingId(m.id);
@@ -140,7 +250,7 @@ function ReportesInner() {
         <p className="text-sm text-muted-foreground">
           Generación de reportes PDF por evaluación. Cada reporte incluye encabezado institucional,
           datos generales, condiciones de medición, resultados (InBody y científicos), interpretación
-          y pie de página con nota no diagnóstica.
+          y pie de página con nota no diagnóstica. Busque por nombre, código o correo y filtre por fecha.
         </p>
       </div>
 
@@ -164,7 +274,7 @@ function ReportesInner() {
                 <ChevronLeft className="w-4 h-4" /> Anterior
               </Button>
               <span className="text-xs text-muted-foreground whitespace-nowrap">
-                {from}–{to} de {total} · página {curPage} de {totalPages}
+                {shownFrom}–{shownTo} de {total} · página {curPage} de {totalPages}
               </span>
               <Button
                 variant="outline"
@@ -188,6 +298,88 @@ function ReportesInner() {
                 ))}
               </select>
             </div>
+          </div>
+          {/* Barra de búsqueda y filtros (tanda 7): texto, rango de fechas y
+              (solo ADMIN) «Mostrar anuladas». Todo se resuelve en el
+              servidor junto con la paginación. */}
+          <div className="flex flex-wrap items-end gap-2 pt-2">
+            <div className="space-y-1">
+              <Label htmlFor="reportes-search" className="text-xs text-muted-foreground">
+                Buscar
+              </Label>
+              <div className="relative">
+                <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+                <Input
+                  id="reportes-search"
+                  className="pl-8 w-60"
+                  placeholder="Buscar por nombre, código o correo"
+                  aria-label="Buscar evaluaciones por nombre, código o correo"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") setDebouncedSearch(search.trim());
+                  }}
+                />
+              </div>
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="reportes-from" className="text-xs text-muted-foreground">
+                Desde
+              </Label>
+              <Input
+                id="reportes-from"
+                type="date"
+                className="w-40"
+                value={from}
+                onChange={(e) => setFrom(e.target.value)}
+              />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="reportes-to" className="text-xs text-muted-foreground">
+                Hasta
+              </Label>
+              <Input
+                id="reportes-to"
+                type="date"
+                className="w-40"
+                value={to}
+                onChange={(e) => setTo(e.target.value)}
+              />
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setSearch("");
+                setDebouncedSearch("");
+                setFrom("");
+                setTo("");
+                setShowVoided(false);
+              }}
+              disabled={!search && !debouncedSearch && !from && !to && !showVoided}
+            >
+              <X className="w-4 h-4 mr-1" /> Limpiar
+            </Button>
+            {/* Filtro exclusivo del ADMIN: las evaluaciones anuladas no se
+                listan para nadie más (tanda 7). */}
+            {isAdmin && (
+              <div className="flex items-center gap-2 pb-1">
+                <Checkbox
+                  id="reportes-show-voided"
+                  checked={showVoided}
+                  onCheckedChange={(v) => setShowVoided(!!v)}
+                />
+                <Label
+                  htmlFor="reportes-show-voided"
+                  className="text-sm font-normal cursor-pointer"
+                >
+                  Mostrar anuladas
+                </Label>
+              </div>
+            )}
+            <span className="pb-1.5 text-xs text-muted-foreground">
+              La búsqueda y la paginación se hacen en el servidor
+            </span>
           </div>
         </CardHeader>
         <CardContent>
@@ -217,14 +409,25 @@ function ReportesInner() {
                       missingReportFields(m, m.device)
                     );
                     return (
-                    <TableRow key={m.id}>
+                    <TableRow key={m.id} className={m.voided ? "opacity-60" : undefined}>
                       <TableCell className="font-medium">
-                        {m.participant.fullName}
+                        <span className="inline-flex items-center gap-1.5">
+                          {m.participant.fullName}
+                          {m.voided && (
+                            <Badge variant="destructive" className="text-[10px]">Anulada</Badge>
+                          )}
+                        </span>
                         <div className="text-[11px] text-muted-foreground">{m.participant.internalId}</div>
                         {gaps && (
                           <div className="mt-1 flex items-start gap-1 text-[11px] leading-snug text-amber-600 dark:text-amber-400">
                             <TriangleAlert className="w-3.5 h-3.5 mt-0.5 shrink-0" />
                             <span>{gaps}</span>
+                          </div>
+                        )}
+                        {m.voided && (
+                          <div className="mt-1 text-[11px] leading-snug text-destructive">
+                            Anulada{m.voidReason ? ` — ${m.voidReason}` : ""}
+                            {m.voidedBy?.name ? ` · por ${m.voidedBy.name}` : ""}
                           </div>
                         )}
                       </TableCell>
@@ -252,7 +455,9 @@ function ReportesInner() {
                           </Button>
                           {/* Envío del reporte al correo de la ficha (misma
                               validación del servidor: correo + consentimiento
-                              CORREO + SMTP). */}
+                              CORREO + SMTP). Modo "tooltip": sin texto bajo el
+                              botón, para no desalinear ni cortar la fila
+                              (tanda 7). */}
                           <SendEmailButton
                             measurementId={m.id}
                             participantName={m.participant.fullName}
@@ -260,8 +465,40 @@ function ReportesInner() {
                             correoConsented={
                               m.participant.consentState?.correo?.granted ?? false
                             }
+                            explain="tooltip"
                             withAtajo={false}
+                            voided={m.voided}
                           />
+                          {/* Anulación (solo ADMIN): marcar con motivo o
+                              revertir; el servidor deja todo en AuditLog. */}
+                          {isAdmin && !m.voided && (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="text-destructive"
+                              title="Anular evaluación"
+                              aria-label="Anular evaluación"
+                              disabled={voidBusy}
+                              onClick={() => {
+                                setVoiding(m);
+                                setVoidReason("");
+                              }}
+                            >
+                              <Ban className="w-4 h-4" />
+                            </Button>
+                          )}
+                          {isAdmin && m.voided && (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              title="Revertir anulación"
+                              aria-label="Revertir anulación"
+                              disabled={voidBusy}
+                              onClick={() => setUnvoiding(m)}
+                            >
+                              <Undo2 className="w-4 h-4" />
+                            </Button>
+                          )}
                         </div>
                       </TableCell>
                     </TableRow>
@@ -270,7 +507,9 @@ function ReportesInner() {
                 ) : (
                   <TableRow>
                     <TableCell colSpan={7} className="text-muted-foreground text-sm">
-                      Sin evaluaciones registradas. Cree una nueva evaluación primero.
+                      {filterActive
+                        ? "Sin evaluaciones que coincidan con la búsqueda."
+                        : "Sin evaluaciones registradas. Cree una nueva evaluación primero."}
                     </TableCell>
                   </TableRow>
                 )}
@@ -298,6 +537,95 @@ function ReportesInner() {
           </a>
         </CardContent>
       </Card>
+
+      {/* Confirmación de anulación (tanda 7, solo ADMIN): la evaluación NO
+          se borra, se marca con motivo y desaparece de los listados. */}
+      <AlertDialog
+        open={!!voiding}
+        onOpenChange={(o) => {
+          if (!o && !voidBusy) {
+            setVoiding(null);
+            setVoidReason("");
+          }
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>¿Anular esta evaluación?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {voiding && (
+                <>
+                  Evaluación de <strong>{voiding.participant.fullName}</strong> (
+                  {voiding.participant.internalId}) del{" "}
+                  <strong>{fmtDate(voiding.measuredAt)}</strong>. No se borra:
+                  desaparece de Reportes (salvo este filtro), dashboard,
+                  evolución, exportación de investigación y envío por correo, y
+                  solo un administrador puede revertir la anulación.
+                </>
+              )}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <div className="space-y-1.5">
+            <Label htmlFor="void-reason">Motivo de la anulación *</Label>
+            <Textarea
+              id="void-reason"
+              rows={3}
+              value={voidReason}
+              onChange={(e) => setVoidReason(e.target.value)}
+              placeholder="p. ej. medición registrada dos veces por error"
+            />
+          </div>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={voidBusy}>Cancelar</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={voidBusy || voidReason.trim().length < 5}
+              onClick={(e) => {
+                e.preventDefault();
+                confirmVoid();
+              }}
+            >
+              Anular evaluación
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Confirmación de reversión de anulación (solo ADMIN). */}
+      <AlertDialog
+        open={!!unvoiding}
+        onOpenChange={(o) => {
+          if (!o && !voidBusy) setUnvoiding(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>¿Revertir la anulación?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {unvoiding && (
+                <>
+                  La evaluación de <strong>{unvoiding.participant.fullName}</strong> (
+                  {unvoiding.participant.internalId}) del{" "}
+                  <strong>{fmtDate(unvoiding.measuredAt)}</strong> volverá a
+                  aparecer en Reportes, dashboard, evolución, investigación y
+                  envío por correo. El cambio queda en la bitácora.
+                </>
+              )}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={voidBusy}>Cancelar</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={voidBusy}
+              onClick={(e) => {
+                e.preventDefault();
+                confirmUnvoid();
+              }}
+            >
+              Revertir anulación
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

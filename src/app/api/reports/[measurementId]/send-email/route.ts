@@ -28,10 +28,11 @@ import {
 //   1. Medición existe (404).
 //   2. SMTP configurado (503 "El envío por correo no está configurado").
 //   3. Medición no reemplazada (409).
-//   4. Ficha con correo (409): el destinatario sale SIEMPRE de
+//   4. Medición no anulada (409; tanda 7).
+//   5. Ficha con correo (409): el destinatario sale SIEMPRE de
 //      participant.email en la base de datos, nunca del cuerpo de la petición
 //      (que se ignora por completo).
-//   5. Consentimiento CORREO vigente (409 "La persona no ha autorizado el
+//   6. Consentimiento CORREO vigente (409 "La persona no ha autorizado el
 //      envío por correo"): el registro más reciente entre la ficha y su
 //      cuenta vinculada (Ley 8968, historial append-only).
 //
@@ -74,6 +75,17 @@ export async function POST(
       {
         error:
           "La medición fue reemplazada por una corrección; envíe el reporte de la versión vigente.",
+      },
+      { status: 409 }
+    );
+  }
+
+  // Evaluación anulada: no se envía el reporte de una medición anulada.
+  if (measurement.voided) {
+    return Response.json(
+      {
+        error:
+          "La evaluación está anulada; no se envían reportes de evaluaciones anuladas.",
       },
       { status: 409 }
     );

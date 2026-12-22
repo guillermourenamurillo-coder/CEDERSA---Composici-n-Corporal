@@ -4,9 +4,13 @@
 // ============================================================================
 // Lo usan la pantalla final de Nueva evaluación y cada fila de Reportes.
 // Reglas:
-// - Deshabilitado con explicación visible si la ficha no tiene correo, si
-//   falta el consentimiento CORREO (con atajo para ir a la ficha) o si el
-//   SMTP no está configurado (GET /api/reports/email-status).
+// - Dos modos de explicación (tanda 7): "inline" (por defecto) muestra la
+//   causa bajo el botón con el atajo "Ir a la ficha" (pantalla final de
+//   Nueva evaluación); "tooltip" la deja solo como título del botón, para
+//   filas de tablas, donde el texto desalineaba y se cortaba a la derecha.
+// - Deshabilitado con explicación si la evaluación está anulada, si la ficha
+//   no tiene correo, si falta el consentimiento CORREO o si el SMTP no está
+//   configurado (GET /api/reports/email-status).
 // - Clic → diálogo "¿Enviar el reporte de <nombre> a <correo completo>?"
 //   con Cancelar / Enviar; spinner mientras envía; toast de éxito o error.
 // - Un envío por clic: el botón y el diálogo quedan deshabilitados mientras
@@ -41,6 +45,14 @@ export function SendEmailButton({
   // true = ya tiene correo Y consentimiento (se verifica igual al enviar).
   size = "sm",
   withAtajo = true,
+  // "inline" (por defecto): la explicación va en su propia línea bajo el
+  // botón (pantalla final de Nueva evaluación). "tooltip": solo como
+  // título del botón — para filas de tablas, donde el texto desalineaba
+  // y se cortaba a la derecha (tanda 7).
+  explain = "inline",
+  // Evaluación anulada: el botón se deshabilita con la causa (el servidor
+  // además responde 409).
+  voided = false,
 }: {
   measurementId: string;
   participantName: string;
@@ -50,6 +62,8 @@ export function SendEmailButton({
   size?: "sm" | "default";
   // Mostrar el atajo "Ir a la ficha" en las explicaciones (pantalla final).
   withAtajo?: boolean;
+  explain?: "inline" | "tooltip";
+  voided?: boolean;
 }) {
   const setSection = useAppStore((s) => s.setSection);
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -71,9 +85,13 @@ export function SendEmailButton({
   const email = participantEmail?.trim() || null;
   const consent = correoConsented === true;
 
-  // Explicación del bloqueo (visible junto al botón), en orden de prioridad.
+  // Explicación del bloqueo, en orden de prioridad: primero la anulación
+  // (tanda 7), luego correo, consentimiento y configuración SMTP.
   let disabledReason: string | null = null;
-  if (!email) {
+  if (voided) {
+    disabledReason =
+      "La evaluación está anulada; no se envían reportes de evaluaciones anuladas.";
+  } else if (!email) {
     disabledReason =
       "La ficha no tiene correo electrónico registrado. Agréguelo en Participantes para poder enviar el reporte.";
   } else if (!consent) {
@@ -103,22 +121,59 @@ export function SendEmailButton({
     }
   }
 
+  const button = (
+    <Button
+      size={size}
+      variant="outline"
+      disabled={disabled}
+      onClick={() => setConfirmOpen(true)}
+      title={disabledReason ?? undefined}
+    >
+      {sending ? (
+        <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+      ) : (
+        <Mail className="w-4 h-4 mr-2" />
+      )}
+      Enviar por correo
+    </Button>
+  );
+
+  const dialog = (
+    <AlertDialog open={confirmOpen} onOpenChange={(o) => !sending && setConfirmOpen(o)}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>¿Enviar el reporte por correo?</AlertDialogTitle>
+          <AlertDialogDescription>
+            ¿Enviar el reporte de <strong>{participantName}</strong> a{" "}
+            <strong>{email}</strong>? Se adjunta el mismo PDF de la
+            descarga, desde la cuenta del centro.
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel disabled={sending}>Cancelar</AlertDialogCancel>
+          <AlertDialogAction onClick={(e) => { e.preventDefault(); send(); }} disabled={sending}>
+            {sending && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
+            Enviar
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+
+  // Modo "tooltip" (filas de tablas): sin la línea de explicación ni atajo;
+  // la causa queda como título del botón y no desalinea la fila (tanda 7).
+  if (explain === "tooltip") {
+    return (
+      <>
+        {button}
+        {dialog}
+      </>
+    );
+  }
+
   return (
     <div className="space-y-1.5">
-      <Button
-        size={size}
-        variant="outline"
-        disabled={disabled}
-        onClick={() => setConfirmOpen(true)}
-        title={disabledReason ?? undefined}
-      >
-        {sending ? (
-          <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-        ) : (
-          <Mail className="w-4 h-4 mr-2" />
-        )}
-        Enviar por correo
-      </Button>
+      {button}
 
       {disabledReason && (
         <div className="text-[11px] leading-snug text-muted-foreground max-w-[260px]">
@@ -150,25 +205,7 @@ export function SendEmailButton({
         </div>
       )}
 
-      <AlertDialog open={confirmOpen} onOpenChange={(o) => !sending && setConfirmOpen(o)}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>¿Enviar el reporte por correo?</AlertDialogTitle>
-            <AlertDialogDescription>
-              ¿Enviar el reporte de <strong>{participantName}</strong> a{" "}
-              <strong>{email}</strong>? Se adjunta el mismo PDF de la
-              descarga, desde la cuenta del centro.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={sending}>Cancelar</AlertDialogCancel>
-            <AlertDialogAction onClick={(e) => { e.preventDefault(); send(); }} disabled={sending}>
-              {sending && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
-              Enviar
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      {dialog}
     </div>
   );
 }

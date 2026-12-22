@@ -33,8 +33,9 @@ export async function GET(req: NextRequest) {
   // Sin límite de filas: el take de 200 en orden ascendente cortaba las
   // evaluaciones MÁS RECIENTES (se quedaba con las más viejas). Las
   // mediciones son de una sola ficha, así que el histórico es acotado.
+  // Las evaluaciones anuladas no se muestran al usuario (tanda 7).
   const measurements = await db.measurement.findMany({
-    where: { participantId: participant.id },
+    where: { participantId: participant.id, voided: false },
     orderBy: { measuredAt: "asc" },
     include: {
       device: { select: { manufacturer: true, model: true, biaType: true } },

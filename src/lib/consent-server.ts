@@ -395,3 +395,27 @@ export async function applyAccountResearchConsentOnLink(
     },
   });
 }
+
+// === Verificación en el servidor (tanda 9) ===
+// La pantalla ya revisa los consentimientos, pero el servidor también lo
+// hace: sin el consentimiento que corresponde responde 403 con un motivo
+// claro y un código estable que la pantalla puede reconocer.
+export type ConsentDeniedCode =
+  | "SERVICE_CONSENT_MISSING"
+  | "EMAIL_CONSENT_MISSING";
+
+export function consentDeniedResponse(code: ConsentDeniedCode, error: string): Response {
+  return Response.json({ error, code }, { status: 403 });
+}
+
+// ¿La ficha tiene OTORGADO el consentimiento de SERVICIO (el registro más
+// reciente entre la ficha y su cuenta vinculada)? Mismo criterio que el
+// aviso de Nueva evaluación.
+export async function participantHasServiceConsent(participant: {
+  id: string;
+  linkedUserId: string | null;
+  consentDataUse: boolean;
+}): Promise<boolean> {
+  const state = await effectiveParticipantConsent(participant, "SERVICIO");
+  return state?.granted === true;
+}

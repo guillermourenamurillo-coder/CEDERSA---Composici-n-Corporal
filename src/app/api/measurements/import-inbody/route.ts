@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { randomUUID } from "crypto";
 import { db } from "@/lib/db";
 import { getAppSession, forbiddenResponse, unauthorizedResponse, logAction } from "@/lib/permissions";
+import { consentDeniedResponse } from "@/lib/consent-server";
 import {
   analyzeImport,
   parseImportFile,
@@ -22,6 +23,9 @@ import {
 // Cada evaluación guardada queda con procedencia HISTORICO_CSV, el modo de
 // ingreso CSV o XLSX, su fecha real (caso A3) y un lote común
 // (importBatchId) registrado en la bitácora. Solo ADMIN y EVALUADOR.
+// Tanda 9: las filas de fichas sin consentimiento de servicio vigente salen
+// con error en la vista previa y nunca se guardan; si todo lo elegido está
+// en ese caso, el commit responde 403 con el motivo.
 export async function POST(req: NextRequest) {
   const user = await getAppSession();
   if (!user) return unauthorizedResponse();
@@ -94,6 +98,20 @@ export async function POST(req: NextRequest) {
     (r) => r.errors.length === 0 && r.participant && r.measuredAt && (!selected || selected.has(r.index))
   );
   if (toSave.length === 0) {
+    // Consentimiento verificado en el servidor (tanda 9): si lo elegido no se
+    // puede guardar por falta de consentimiento de servicio, 403 con el motivo.
+    const blockedByConsent = analysis.rows.filter(
+      (r) => r.consentMissing && (!selected || selected.has(r.index))
+    );
+    if (blockedByConsent.length > 0) {
+      const codes = Array.from(new Set(blockedByConsent.map((r) => r.participant?.internalId).filter(Boolean)));
+      return consentDeniedResponse(
+        "SERVICE_CONSENT_MISSING",
+        `No se guardó ninguna fila: ${codes.length === 1 ? "la ficha" : "las fichas"} ${codes.join(", ")} ` +
+          `${codes.length === 1 ? "no tiene" : "no tienen"} consentimiento de servicio vigente. ` +
+          "Regístrelo en Participantes y vuelva a importar."
+      );
+    }
     return Response.json({ error: "No hay filas válidas para guardar." }, { status: 400 });
   }
 

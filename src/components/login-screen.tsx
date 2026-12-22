@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { signIn } from "next-auth/react";
+import { LOGIN_BLOCKED_PREFIX } from "@/lib/login-limit-shared";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -62,7 +63,14 @@ export function LoginScreen() {
     });
     setLoading(false);
     if (res?.error) {
-      setError("Credenciales inválidas. Verifique su correo y contraseña.");
+      // Bloqueo por intentos fallidos (tanda 9): el servidor manda un
+      // mensaje claro con los minutos de espera. Cualquier otro error se
+      // muestra como credenciales inválidas (no revela si el correo existe).
+      setError(
+        res.error.startsWith(LOGIN_BLOCKED_PREFIX)
+          ? res.error
+          : "Credenciales inválidas. Verifique su correo y contraseña."
+      );
       return;
     }
     router.refresh();

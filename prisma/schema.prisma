@@ -34,6 +34,8 @@ model User {
   // Consentimientos informados (Ley 8968) — solo campos nuevos, nada se borra.
   consentsGiven    ConsentRecord[] @relation("ConsentGivenBy")
   consentsRecorded ConsentRecord[] @relation("ConsentRecordedBy")
+  // Borradores de evaluación creados por esta cuenta (tanda 9).
+  measurementDrafts MeasurementDraft[]
 }
 
 enum UserRole {
@@ -64,6 +66,7 @@ model Participant {
   updatedAt          DateTime @updatedAt
   measurements       Measurement[]
   consentRecords     ConsentRecord[] // historial de consentimientos (Ley 8968) — campo nuevo
+  measurementDrafts  MeasurementDraft[] // borradores pendientes de consentimiento (tanda 9)
 }
 
 enum Sex {
@@ -256,7 +259,7 @@ model AuditLog {
   user          User     @relation(fields: [userId], references: [id])
   measurementId String?
   measurement   Measurement? @relation(fields: [measurementId], references: [id])
-  action        String // CREATE, UPDATE, DELETE, EXPORT, LOGIN, CONSENT, PASSWORD, EMAIL_REPORT, VOID_MEASUREMENT, UNVOID_MEASUREMENT, LOOKUP, IMPORT
+  action        String // CREATE, UPDATE, DELETE, EXPORT, LOGIN, CONSENT, PASSWORD, EMAIL_REPORT, VOID_MEASUREMENT, UNVOID_MEASUREMENT, LOOKUP, IMPORT, LOGIN_BLOCKED, DRAFT
   details       String?
   createdAt     DateTime @default(now())
 }
@@ -292,4 +295,46 @@ enum ConsentKind {
 enum ConsentMethod {
   ELECTRONICO
   PAPEL
+}
+
+// === BORRADORES DE EVALUACIÓN (tanda 9) ===
+// Una evaluación de una ficha SIN consentimiento de servicio vigente no se
+// guarda como Measurement (el servidor responde 403): lo digitado queda aquí
+// como borrador mientras se registra el consentimiento en Participantes.
+// Después se retoma desde Nueva evaluación y, al guardarse la evaluación, el
+// borrador se elimina. Los borradores NO aparecen en reportes, historial,
+// comparaciones ni en la exportación de investigación.
+// Tabla nueva (esquema aditivo); se aplica con `prisma db push`.
+model MeasurementDraft {
+  id            String      @id @default(cuid())
+  participantId String
+  // Si se elimina la ficha, sus borradores se van con ella.
+  participant   Participant @relation(fields: [participantId], references: [id], onDelete: Cascade)
+  createdById   String?
+  // Si se elimina la cuenta que lo creó, el borrador se conserva sin autor.
+  createdBy     User?       @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  // Estado completo del formulario de Nueva evaluación (JSON), tal como lo
+  // arma la pantalla, para poder retomarlo sin perder nada.
+  formState     String
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+
+  @@index([participantId])
+}
+
+// === LÍMITE DE INTENTOS DE ACCESO (tanda 9) ===
+// Un registro por intento de inicio de sesión con credenciales. Ni el correo
+// ni la IP se guardan en claro: solo su huella HMAC-SHA256 (Ley 8968). Los
+// registros de más de 24 h se borran solos en cada intento.
+// Tabla nueva (esquema aditivo); se aplica con `prisma db push`.
+model LoginAttempt {
+  id        String   @id @default(cuid())
+  emailHash String
+  ipHash    String
+  success   Boolean
+  createdAt DateTime @default(now())
+
+  @@index([emailHash, createdAt])
+  @@index([ipHash, createdAt])
+  @@index([createdAt])
 }

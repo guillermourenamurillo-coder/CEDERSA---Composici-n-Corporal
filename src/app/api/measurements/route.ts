@@ -6,7 +6,11 @@ import { equationIncompatibilityReason, type ExcludeReason } from "@/lib/equatio
 import { ageAt, appDayStartUtc } from "@/lib/age";
 import { normalizeSearchText, matchesAllWords } from "@/lib/search";
 import { parseMeasurementBody } from "@/lib/measurements/validate";
-import { effectiveConsentStatesForParticipants } from "@/lib/consent-server";
+import {
+  effectiveConsentStatesForParticipants,
+  participantHasServiceConsent,
+  consentDeniedResponse,
+} from "@/lib/consent-server";
 import { isProvenance, provenanceFromDataOrigin } from "@/lib/provenance";
 
 // GET /api/measurements — listado paginado de evaluaciones.
@@ -170,6 +174,17 @@ export async function POST(req: NextRequest) {
   }
   const participant = await db.participant.findUnique({ where: { id: body.participantId } });
   if (!participant) return Response.json({ error: "Participante no encontrado" }, { status: 404 });
+  // Consentimiento de SERVICIO verificado en el servidor (tanda 9, Ley
+  // 8968): sin él no se guarda la evaluación. La pantalla guarda entonces lo
+  // digitado como borrador (/api/measurements/drafts) para retomarlo cuando
+  // el consentimiento quede registrado en Participantes.
+  if (!(await participantHasServiceConsent(participant))) {
+    return consentDeniedResponse(
+      "SERVICE_CONSENT_MISSING",
+      `La ficha ${participant.internalId} no tiene consentimiento de servicio vigente. ` +
+        "Regístrelo en Participantes (formulario firmado) antes de guardar la evaluación."
+    );
+  }
   const device = await db.device.findUnique({ where: { id: body.deviceId } });
   if (!device) return Response.json({ error: "Dispositivo no encontrado" }, { status: 404 });
 
@@ -334,6 +349,13 @@ export async function POST(req: NextRequest) {
     },
     include: { participant: true, device: true, equation: true, conditions: true },
   });
+  // Evaluación retomada de un borrador (tanda 9): ya guardada, el borrador
+  // se elimina (solo si es de la misma ficha).
+  if (typeof body.draftId === "string" && body.draftId) {
+    await db.measurementDraft
+      .deleteMany({ where: { id: body.draftId, participantId: participant.id } })
+      .catch(() => undefined);
+  }
   return Response.json(created, { status: 201 });
 }
 

@@ -7,7 +7,7 @@ import {
   notFoundResponse,
   logAction,
 } from "@/lib/permissions";
-import { effectiveParticipantConsent } from "@/lib/consent-server";
+import { effectiveParticipantConsent, consentDeniedResponse } from "@/lib/consent-server";
 import { buildMeasurementReport } from "@/lib/report/build";
 import {
   isMailConfigured,
@@ -32,8 +32,8 @@ import {
 //   5. Ficha con correo (409): el destinatario sale SIEMPRE de
 //      participant.email en la base de datos, nunca del cuerpo de la petición
 //      (que se ignora por completo).
-//   6. Consentimiento CORREO vigente (409 "La persona no ha autorizado el
-//      envío por correo"): el registro más reciente entre la ficha y su
+//   6. Consentimiento CORREO vigente (403 "La persona no ha autorizado el
+//      envío por correo…"): el registro más reciente entre la ficha y su
 //      cuenta vinculada (Ley 8968, historial append-only).
 //
 // El PDF es el mismo de generate-pdf (misma construcción, mismo historial
@@ -108,9 +108,11 @@ export async function POST(
     "CORREO"
   );
   if (!correoConsent?.granted) {
-    return Response.json(
-      { error: "La persona no ha autorizado el envío por correo" },
-      { status: 409 }
+    // 403 (tanda 9; antes 409): falta un consentimiento, no es un conflicto.
+    return consentDeniedResponse(
+      "EMAIL_CONSENT_MISSING",
+      `La persona no ha autorizado el envío por correo: la ficha ${measurement.participant.internalId} ` +
+        "no tiene consentimiento de correo vigente. Regístrelo en Participantes (formulario firmado) antes de enviar."
     );
   }
 

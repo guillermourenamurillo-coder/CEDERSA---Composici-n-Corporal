@@ -10,6 +10,7 @@
 // Reglas de cada fila (las de error impiden guardarla):
 //   - ficha: por código interno (columna ID) o, si no aparece, por cédula;
 //     no se crean fichas nuevas;
+//   - la ficha debe tener consentimiento de SERVICIO vigente (tanda 9);
 //   - fecha obligatoria, existente, no futura, no anterior al nacimiento
 //     (caso A3: antes todo quedaba con la fecha de hoy);
 //   - peso obligatorio; todos los valores dentro de los rangos plausibles de
@@ -18,6 +19,7 @@
 //     hora, ni otra fila igual en el mismo archivo.
 // ============================================================================
 import { db } from "@/lib/db";
+import { effectiveConsentStatesForParticipants } from "@/lib/consent-server";
 import { ageAt, appDateParts } from "@/lib/age";
 import { inbodyAdapter, type InBodyParseResult } from "@/lib/inbody/adapter";
 import { parseImportDates } from "@/lib/inbody/import-date";
@@ -46,6 +48,8 @@ export interface ImportRowResult {
   values: Record<string, number | null>;
   errors: string[];
   warnings: string[];
+  // La ficha existe pero no tiene consentimiento de servicio vigente (tanda 9).
+  consentMissing: boolean;
 }
 
 export interface ImportAnalysis {
@@ -84,8 +88,20 @@ export async function analyzeImport(
   // Fichas: se cargan todas (pocos campos; el centro tiene cientos, no
   // millones) para emparejar por código interno o por cédula normalizada.
   const participants = await db.participant.findMany({
-    select: { id: true, internalId: true, fullName: true, identification: true, birthDate: true, heightCm: true },
+    select: {
+      id: true,
+      internalId: true,
+      fullName: true,
+      identification: true,
+      birthDate: true,
+      heightCm: true,
+      linkedUserId: true,
+      consentDataUse: true,
+    },
   });
+  // Consentimiento de SERVICIO vigente de cada ficha (tanda 9): sin él, la
+  // fila sale con error y no se guarda (igual que el ingreso manual).
+  const consentStates = await effectiveConsentStatesForParticipants(participants);
   const byCode = new Map(participants.map((p) => [normCode(p.internalId), p]));
   const byIdent = new Map(
     participants.filter((p) => p.identification).map((p) => [normId(p.identification as string), p])
@@ -115,6 +131,7 @@ export async function analyzeImport(
   const rows: ImportRowResult[] = records.map((rec, index) => {
     const errors: string[] = [];
     const warnings: string[] = [];
+    let consentMissing = false;
 
     // Ficha
     const code = rec.internalId?.trim() || rec.identification?.trim() || null;
@@ -125,6 +142,13 @@ export async function analyzeImport(
       null;
     if (!code) errors.push("Falta el código de la ficha (columna ID).");
     else if (!p) errors.push(`No hay una ficha con el código o la cédula «${code}».`);
+    else if (consentStates.get(p.id)?.servicio?.granted !== true) {
+      consentMissing = true;
+      errors.push(
+        `La ficha ${p.internalId} no tiene consentimiento de servicio vigente: ` +
+          "regístrelo en Participantes y vuelva a importar esta fila."
+      );
+    }
 
     // Fecha (caso A3)
     const dr = dates[index];
@@ -186,6 +210,7 @@ export async function analyzeImport(
       values,
       errors,
       warnings,
+      consentMissing,
     };
   });
 

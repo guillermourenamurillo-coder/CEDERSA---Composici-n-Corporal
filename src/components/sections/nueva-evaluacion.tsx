@@ -89,6 +89,41 @@ interface Participant {
   } | null;
 }
 
+// Borrador de evaluación pendiente de consentimiento (tanda 9).
+interface DraftSummary {
+  id: string;
+  createdAt: string;
+  updatedAt: string;
+  createdByName: string | null;
+  participant: { id: string; internalId: string; fullName: string };
+  serviceConsentGranted: boolean;
+}
+
+// Estado del formulario que se guarda en un borrador (versión 1).
+interface DraftFormState {
+  v: 1;
+  participantId: string;
+  deviceId: string;
+  otroFabricante: string;
+  otroModelo: string;
+  dataOrigin: string;
+  isHistoricalFlag: boolean;
+  histDate: string;
+  histTime: string;
+  checklist: Record<string, boolean>;
+  qualityNotes: string;
+  bia: Record<string, string>;
+  equationId: string;
+  usbExtras: {
+    inbodySegmentalLean: string | null;
+    multiFreqData: string | null;
+    inbodyRawJson: string | null;
+  } | null;
+  usbMeasuredAt: string | null;
+  // Momento en que se digitó la evaluación (ISO).
+  capturedAt: string;
+}
+
 interface Device {
   id: string;
   manufacturer: string;
@@ -230,6 +265,16 @@ function NuevaEvaluacionInner() {
   const [selection, setSelection] = useState<SelectionResult | null>(null);
   const [preview, setPreview] = useState<any>(null);
   const [savedId, setSavedId] = useState<string | null>(null);
+  // Borrador (tanda 9): sin consentimiento de servicio vigente la evaluación
+  // no se guarda; lo digitado queda como borrador en el servidor. draftId es
+  // el borrador en uso (nuevo o retomado); draftSaved muestra el aviso de
+  // "borrador guardado"; draftMeasuredAt conserva el momento en que se
+  // digitó (para que una evaluación en vivo retomada otro día no quede con
+  // la fecha del día en que se guarda).
+  const [draftId, setDraftId] = useState<string | null>(null);
+  const [draftSaved, setDraftSaved] = useState(false);
+  const [draftMeasuredAt, setDraftMeasuredAt] = useState<string | null>(null);
+  const [resumingDraftId, setResumingDraftId] = useState<string | null>(null);
   // Guardado en curso: deshabilita "Guardar evaluación" (y cualquier
   // "Siguiente") mientras dura la petición, para impedir el doble guardado.
   const [saving, setSaving] = useState(false);
@@ -279,11 +324,19 @@ function NuevaEvaluacionInner() {
     [participantsArr, participantId]
   );
 
-  // Aviso (NO bloqueo) si la ficha elegida no tiene consentimiento de
-  // servicio vigente (ficha en papel o cuenta vinculada, Ley 8968). El
-  // guardado sigue siendo posible: el personal verifica el caso.
+  // Ficha sin consentimiento de servicio vigente (ficha en papel o cuenta
+  // vinculada, Ley 8968). Desde la tanda 9 el servidor NO guarda la
+  // evaluación (403): el botón final guarda lo digitado como borrador.
   const serviceConsentMissing =
     !!participant && !(participant.consentState?.servicio?.granted ?? false);
+
+  // Borradores pendientes (tanda 9): se listan en el paso Participante.
+  // Se vuelve a leer al entrar: el consentimiento pudo registrarse recién.
+  const { data: drafts, refetch: refetchDrafts } = useApiQuery<DraftSummary[]>(
+    "/api/measurements/drafts",
+    { refetchOnMount: "always" }
+  );
+  const draftsArr = Array.isArray(drafts) ? drafts : [];
 
   useEffect(() => {
     if (participantId) selectParticipant(participantId);
@@ -571,6 +624,12 @@ function NuevaEvaluacionInner() {
       toast.error("Faltan datos obligatorios");
       return;
     }
+    // Sin consentimiento de servicio vigente (tanda 9): el servidor no
+    // guarda la evaluación; lo digitado se guarda como borrador.
+    if (serviceConsentMissing) {
+      await saveDraft();
+      return;
+    }
     try {
       setSaving(true);
       // Dispositivo «Otro»: buscar o crear el equipo antes de guardar
@@ -602,7 +661,8 @@ function NuevaEvaluacionInner() {
             ? usbMeasuredAt
             : isHistorical && historicalMeasuredAt
               ? historicalMeasuredAt.toISOString()
-              : new Date().toISOString(),
+              : // Retomada de un borrador: el momento en que se digitó.
+                draftMeasuredAt ?? new Date().toISOString(),
         // Procedencia: evaluación anterior digitada → HISTORICO_MANUAL; en
         // los demás casos la deduce el servidor (USB / manual en vivo).
         ...(isHistorical ? { provenance: "HISTORICO_MANUAL" } : {}),
@@ -630,6 +690,8 @@ function NuevaEvaluacionInner() {
           ...Object.fromEntries(Object.entries(checklist)),
           notes: qualityNotes || null,
         },
+        // Borrador retomado: el servidor lo elimina al guardar la evaluación.
+        ...(draftId ? { draftId } : {}),
       };
       const r = await fetch("/api/measurements", {
         method: "POST",
@@ -638,9 +700,21 @@ function NuevaEvaluacionInner() {
       });
       if (!r.ok) {
         const err = await r.json().catch(() => ({}));
+        // El servidor detectó que falta el consentimiento de servicio (p. ej.
+        // se retiró mientras se digitaba): se guarda como borrador.
+        if (r.status === 403 && err.code === "SERVICE_CONSENT_MISSING") {
+          toast.error(err.error);
+          setSaving(false);
+          await saveDraft();
+          return;
+        }
         throw new Error(err.error || "Error al guardar");
       }
       const saved = await r.json();
+      if (draftId) {
+        setDraftId(null);
+        refetchDrafts();
+      }
       setSavedId(saved.id);
       setPreview(saved);
       // Pantalla final: tras guardar se muestra "Evaluación registrada" con
@@ -653,6 +727,102 @@ function NuevaEvaluacionInner() {
     } finally {
       setSaving(false);
     }
+  }
+
+  // Guarda lo digitado como borrador (tanda 9). Si ya hay un borrador en uso
+  // (nuevo o retomado), lo actualiza en vez de crear otro.
+  async function saveDraft() {
+    if (!participant) return;
+    const formState: DraftFormState = {
+      v: 1,
+      participantId,
+      deviceId,
+      otroFabricante,
+      otroModelo,
+      dataOrigin,
+      isHistoricalFlag,
+      histDate,
+      histTime,
+      checklist,
+      qualityNotes,
+      bia,
+      equationId,
+      usbExtras,
+      usbMeasuredAt,
+      capturedAt: draftMeasuredAt ?? new Date().toISOString(),
+    };
+    try {
+      setSaving(true);
+      const r = await fetch("/api/measurements/drafts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ participantId, formState, ...(draftId ? { draftId } : {}) }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || "No se pudo guardar el borrador");
+      setDraftId(d.id);
+      setDraftMeasuredAt(formState.capturedAt);
+      setDraftSaved(true);
+      refetchDrafts();
+      toast.success("Borrador guardado: no se perdió lo digitado");
+    } catch (e: any) {
+      toast.error(e.message || "No se pudo guardar el borrador");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  // Retoma un borrador: carga el formulario completo y abre el paso
+  // Resultados para revisar, completar y guardar.
+  async function resumeDraft(id: string) {
+    try {
+      setResumingDraftId(id);
+      const r = await fetch(`/api/measurements/drafts/${id}`);
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || "No se pudo abrir el borrador");
+      const f = d.formState as DraftFormState;
+      // El consentimiento pudo registrarse hace poco en Participantes: se
+      // vuelve a leer el estado de las fichas.
+      queryClient.invalidateQueries({ queryKey: ["/api/participants"] });
+      resetForm();
+      // La frecuencia guardada no se reemplaza por la del dispositivo.
+      frequencyEditedRef.current = true;
+      setParticipantId(f.participantId);
+      setDataOrigin(f.dataOrigin || "MANUAL");
+      setDeviceId(f.deviceId || "");
+      setOtroFabricante(f.otroFabricante || "");
+      setOtroModelo(f.otroModelo || "");
+      setIsHistoricalFlag(!!f.isHistoricalFlag);
+      setHistDate(f.histDate || "");
+      setHistTime(f.histTime || "");
+      setChecklist(f.checklist || {});
+      setQualityNotes(f.qualityNotes || "");
+      setBia((b) => ({ ...b, ...(f.bia || {}) }));
+      setEquationId(f.equationId || "");
+      setUsbExtras(f.usbExtras ?? null);
+      setUsbMeasuredAt(f.usbMeasuredAt ?? null);
+      setDraftMeasuredAt(f.capturedAt || null);
+      setDraftId(id);
+      setStep(4);
+      toast.success("Borrador cargado: revise los resultados y guarde la evaluación");
+    } catch (e: any) {
+      toast.error(e.message || "No se pudo abrir el borrador");
+    } finally {
+      setResumingDraftId(null);
+    }
+  }
+
+  async function discardDraft(id: string, label: string) {
+    if (!window.confirm(`¿Descartar el borrador de ${label}? Lo digitado se perderá.`)) return;
+    const r = await fetch(`/api/measurements/drafts/${id}`, { method: "DELETE" });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      toast.error(d.error || "No se pudo descartar el borrador");
+      return;
+    }
+    if (draftId === id) setDraftId(null);
+    refetchDrafts();
+    toast.success("Borrador descartado");
   }
 
   // Reinicia el formulario completo para una evaluación nueva: participa-
@@ -695,7 +865,11 @@ function NuevaEvaluacionInner() {
     setUsbExtras(null);
     setUsbMeasuredAt(null);
     setConfirmSkipVisceral(false);
+    setDraftId(null);
+    setDraftSaved(false);
+    setDraftMeasuredAt(null);
     frequencyEditedRef.current = false;
+    refetchDrafts();
   }
 
   // Guardar evaluación: por USB con la grasa visceral vacía se pide
@@ -831,13 +1005,72 @@ function NuevaEvaluacionInner() {
                 <AlertTitle>Sin consentimiento de servicio vigente</AlertTitle>
                 <AlertDescription className="text-xs leading-relaxed">
                   Esta ficha no tiene registrado el consentimiento de servicio
-                  (papel o electrónico de la cuenta vinculada). Verifique que la
-                  persona firmó el formulario en papel y regístrelo en
-                  Participantes. La evaluación se puede guardar de todos modos;
-                  este aviso no bloquea el guardado.
+                  (papel o electrónico de la cuenta vinculada). Sin él, la
+                  evaluación NO se guarda: puede digitarla igual y quedará como
+                  borrador, sin perder nada. Registre el formulario firmado en
+                  Participantes y luego retome el borrador aquí para guardarla.
                 </AlertDescription>
               </Alert>
             )}
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Borradores pendientes de consentimiento (tanda 9) */}
+      {step === 0 && draftsArr.length > 0 && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Borradores pendientes</CardTitle>
+            <CardDescription>
+              Evaluaciones digitadas que no se guardaron porque la ficha no tenía
+              consentimiento de servicio. Cuando el consentimiento esté registrado en
+              Participantes, retómelas para revisarlas y guardarlas.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-2">
+            {draftsArr.map((d) => (
+              <div
+                key={d.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-md border p-3 text-sm"
+              >
+                <div className="space-y-1">
+                  <div className="font-medium">
+                    {d.participant.fullName}{" "}
+                    <span className="text-muted-foreground">({d.participant.internalId})</span>
+                  </div>
+                  <div className="text-xs text-muted-foreground">
+                    Guardado el {new Date(d.updatedAt).toLocaleString("es-CR", { timeZone: "America/Costa_Rica" })}
+                    {d.createdByName ? ` por ${d.createdByName}` : ""}
+                  </div>
+                  {d.serviceConsentGranted ? (
+                    <Badge variant="outline" className="border-emerald-500/40 text-emerald-700 dark:text-emerald-400">
+                      Consentimiento registrado: lista para guardar
+                    </Badge>
+                  ) : (
+                    <Badge variant="outline" className="border-amber-500/40 text-amber-700 dark:text-amber-400">
+                      Aún sin consentimiento de servicio
+                    </Badge>
+                  )}
+                </div>
+                <div className="flex gap-2">
+                  <Button
+                    size="sm"
+                    onClick={() => resumeDraft(d.id)}
+                    disabled={resumingDraftId !== null}
+                  >
+                    {resumingDraftId === d.id && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
+                    Retomar
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => discardDraft(d.id, `${d.participant.fullName} (${d.participant.internalId})`)}
+                  >
+                    Descartar
+                  </Button>
+                </div>
+              </div>
+            ))}
           </CardContent>
         </Card>
       )}
@@ -1441,14 +1674,37 @@ function NuevaEvaluacionInner() {
                 y condiciones de medición. No constituyen por sí solos un diagnóstico médico.
               </AlertDescription>
             </Alert>
-            {serviceConsentMissing && (
+            {serviceConsentMissing && !draftSaved && (
               <Alert className="border-amber-500/40 bg-amber-500/5">
                 <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400" />
-                <AlertTitle>Recordatorio antes de guardar</AlertTitle>
+                <AlertTitle>Falta el consentimiento de servicio</AlertTitle>
                 <AlertDescription className="text-xs leading-relaxed">
-                  La ficha de {participant?.fullName} sigue sin consentimiento de servicio
-                  vigente. El guardado NO está bloqueado; verifique el formulario en papel y
-                  regístrelo en Participantes cuando pueda.
+                  La ficha de {participant?.fullName} no tiene consentimiento de servicio
+                  vigente, así que la evaluación no se puede guardar todavía. Al pulsar
+                  «Guardar como borrador» lo digitado queda guardado; registre el formulario
+                  firmado en Participantes y retome el borrador desde Nueva evaluación.
+                </AlertDescription>
+              </Alert>
+            )}
+            {draftSaved && (
+              <Alert className="border-blue-500/40 bg-blue-500/5">
+                <Save className="h-4 w-4 text-cedersa-blue" />
+                <AlertTitle>Borrador guardado</AlertTitle>
+                <AlertDescription className="text-xs leading-relaxed space-y-2">
+                  <p>
+                    Lo digitado para {participant?.fullName} quedó como borrador. No es una
+                    evaluación todavía: no sale en reportes ni en investigación. Registre el
+                    consentimiento de servicio en Participantes y luego, en Nueva evaluación,
+                    pulse «Retomar» en «Borradores pendientes».
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <Button size="sm" variant="outline" onClick={() => setSection("participantes")}>
+                      Ir a Participantes
+                    </Button>
+                    <Button size="sm" variant="outline" onClick={resetForm}>
+                      Empezar otra evaluación
+                    </Button>
+                  </div>
                 </AlertDescription>
               </Alert>
             )}
@@ -1570,7 +1826,13 @@ function NuevaEvaluacionInner() {
             ) : (
               <Save className="w-4 h-4 mr-2" />
             )}
-            {savedId ? "Evaluación ya guardada" : "Guardar evaluación"}
+            {savedId
+              ? "Evaluación ya guardada"
+              : serviceConsentMissing
+                ? draftSaved
+                  ? "Actualizar borrador"
+                  : "Guardar como borrador"
+                : "Guardar evaluación"}
           </Button>
         ) : null}
       </div>

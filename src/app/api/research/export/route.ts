@@ -4,6 +4,7 @@ import { getAppSession, forbiddenResponse, unauthorizedResponse, logAction } fro
 import { ageAt, appDateParts } from "@/lib/age";
 import { getResearchPseudonymKey, researchCode, MISSING_KEY_MESSAGE } from "@/lib/research/pseudonym";
 import { isProvenance, resolveProvenance, type Provenance } from "@/lib/provenance";
+import { effectiveConsentStatesForParticipants } from "@/lib/consent-server";
 
 // GET /api/research/export — exporta el dataset seudonimizado de investigación
 // en CSV (Ley 8968).
@@ -16,7 +17,10 @@ import { isProvenance, resolveProvenance, type Provenance } from "@/lib/provenan
 //
 // Alcance de las filas: evaluaciones NO reemplazadas (superseded = false) y
 // NO anuladas (voided = false, tanda 7) de fichas con consentimiento de
-// investigación vigente (consentDataUse).
+// investigación vigente: consentDataUse Y el último registro del historial
+// de consentimientos (tanda 9, verificado en el servidor). Las demás se
+// excluyen; el total excluido queda en la bitácora y en el encabezado
+// X-Excluded-No-Consent.
 // n_evaluacion y dias_desde_primera se calculan sobre TODAS las evaluaciones
 // no reemplazadas de la persona, INDEPENDIENTE de los filtros aplicados.
 //
@@ -81,6 +85,14 @@ export async function GET(req: NextRequest) {
     list.forEach((m, i) => nByMeasurement.set(m.id, i + 1));
   }
 
+  // Consentimiento de investigación EFECTIVO de cada ficha (tanda 9): el
+  // registro más reciente del historial (ficha + cuenta vinculada). Se exige
+  // ADEMÁS de consentDataUse: ante cualquier duda, la ficha no se exporta.
+  const consentStates = await effectiveConsentStatesForParticipants(
+    Array.from(new Map(measurements.map((m) => [m.participant.id, m.participant])).values())
+  );
+  let excludedNoConsent = 0;
+
   // Filtros de entrada (no alteran la numeración).
   const filtered = measurements.filter((m) => {
     if (sex && m.participant.sex !== sex) return false;
@@ -95,7 +107,13 @@ export async function GET(req: NextRequest) {
     if (provenanceFilter.size > 0 && !provenanceFilter.has(resolveProvenance(m))) return false;
     // Consentimiento de investigación requerido para exportar (vigente en
     // la ficha; se sincroniza con la decisión de la cuenta vinculada).
-    if (!m.participant.consentDataUse) return false;
+    if (
+      !m.participant.consentDataUse ||
+      consentStates.get(m.participant.id)?.investigacion?.granted !== true
+    ) {
+      excludedNoConsent++;
+      return false;
+    }
     return true;
   });
 
@@ -177,7 +195,8 @@ export async function GET(req: NextRequest) {
 
   const csv = [HEADERS.join(","), ...rows].join("\n");
   await logAction(user.id, "EXPORT", `Exportación de investigación: ${filtered.length} registros` +
-      (provenanceFilter.size > 0 ? ` (procedencia: ${[...provenanceFilter].join(", ")})` : "")
+      (provenanceFilter.size > 0 ? ` (procedencia: ${[...provenanceFilter].join(", ")})` : "") +
+      (excludedNoConsent > 0 ? `; ${excludedNoConsent} excluidos por no tener consentimiento de investigación` : "")
   );
 
   // Fecha del archivo en la zona institucional (no en la del servidor UTC).
@@ -188,6 +207,9 @@ export async function GET(req: NextRequest) {
     headers: {
       "Content-Type": "text/csv; charset=utf-8",
       "Content-Disposition": `attachment; filename="cedersa_dataset_anonimo_${ymd}.csv"`,
+      // Evaluaciones que cumplían los filtros pero se excluyeron por no tener
+      // consentimiento de investigación vigente (tanda 9).
+      "X-Excluded-No-Consent": String(excludedNoConsent),
     },
   });
 }
@@ -251,6 +273,7 @@ async function loadBatch(cursorId?: string) {
           populationCategory: true,
           isAthlete: true,
           consentDataUse: true,
+          linkedUserId: true,
         },
       },
       device: { select: { manufacturer: true, model: true, biaType: true } },

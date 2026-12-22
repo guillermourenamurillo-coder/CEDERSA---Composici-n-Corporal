@@ -2,6 +2,23 @@ import type { NextAuthOptions } from "next-auth";
 import CredentialsProvider from "next-auth/providers/credentials";
 import bcrypt from "bcryptjs";
 import { db } from "@/lib/db";
+import { logAction } from "@/lib/permissions";
+import { maskEmail } from "@/lib/mailer";
+import {
+  clientIpFromHeaders,
+  getLoginBlock,
+  loginBlockedMessage,
+  loginKeys,
+  recordLoginAttempt,
+  LOGIN_MAX_FAILS_PER_EMAIL,
+  LOGIN_MAX_FAILS_PER_IP,
+  LOGIN_WINDOW_MINUTES,
+} from "@/lib/login-limit";
+
+// Hash bcrypt de una cadena aleatoria descartada (nadie conoce su texto):
+// se compara contra él cuando el correo no tiene cuenta, para que el tiempo
+// de respuesta sea el mismo que con una cuenta real.
+const DUMMY_PASSWORD_HASH = "$2b$10$xm/t4yrsE07oTqt2U4JUpeYa6F1JQ.Jld2Mq0xIE0/vmu1r1iP8.y";
 
 // Secreto de firma de las sesiones JWT.
 // - En producción (NODE_ENV=production) la falta de NEXTAUTH_SECRET es un
@@ -33,14 +50,42 @@ export const authOptions: NextAuthOptions = {
         email: { label: "Correo electrónico", type: "email" },
         password: { label: "Contraseña", type: "password" },
       },
-      async authorize(credentials) {
+      async authorize(credentials, req) {
         if (!credentials?.email || !credentials?.password) return null;
-        const user = await db.user.findUnique({
-          where: { email: credentials.email.toLowerCase().trim() },
-        });
-        if (!user || !user.active) return null;
-        const valid = await bcrypt.compare(credentials.password, user.passwordHash);
-        if (!valid) return null;
+        const email = credentials.email.toLowerCase().trim();
+        // Límite de intentos (tanda 9): por correo y por IP, guardado en
+        // Postgres. Bloqueado → se rechaza sin revisar la contraseña (ni
+        // siquiera la correcta) y sin contar el intento.
+        const keys = loginKeys(email, clientIpFromHeaders(req?.headers as any));
+        const block = await getLoginBlock(keys);
+        if (block.blocked) throw new Error(loginBlockedMessage(block.minutesLeft));
+
+        const user = await db.user.findUnique({ where: { email } });
+        // Sin cuenta (o desactivada) se compara igual contra un hash de
+        // relleno: el tiempo de respuesta no revela si el correo existe.
+        const valid = await bcrypt.compare(
+          credentials.password,
+          user?.passwordHash ?? DUMMY_PASSWORD_HASH
+        );
+        if (!user || !user.active || !valid) {
+          const after = await recordLoginAttempt(keys, false);
+          if (after.blocked) {
+            // Auditoría del bloqueo (solo si el correo es de una cuenta: la
+            // bitácora exige una cuenta). Nunca se anota la IP.
+            if (user) {
+              await logAction(
+                user.id,
+                "LOGIN_BLOCKED",
+                after.reason === "correo"
+                  ? `Acceso bloqueado ${LOGIN_WINDOW_MINUTES} min: ${LOGIN_MAX_FAILS_PER_EMAIL} intentos fallidos seguidos con ${maskEmail(email)}`
+                  : `Acceso bloqueado ${LOGIN_WINDOW_MINUTES} min: ${LOGIN_MAX_FAILS_PER_IP} intentos fallidos desde una misma conexión (último con ${maskEmail(email)})`
+              );
+            }
+            throw new Error(loginBlockedMessage(after.minutesLeft));
+          }
+          return null;
+        }
+        await recordLoginAttempt(keys, true);
         // NOTA: el inicio de sesión NO vincula cuentas. El acceso de un USUARIO a
         // una ficha requiere que el personal del centro lo vincule explícitamente
         // (verificación de identidad incluida) desde Participantes.

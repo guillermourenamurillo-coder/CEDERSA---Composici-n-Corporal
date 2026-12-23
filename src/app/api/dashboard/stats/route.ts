@@ -23,7 +23,8 @@ export async function GET() {
     // Las evaluaciones anuladas no cuentan (tanda 7).
     db.measurement.count({ where: { measuredAt: { gte: startToday }, voided: false } }),
     db.measurement.count({ where: { measuredAt: { gte: startMonth }, voided: false } }),
-    db.participant.count(),
+    // Personas con al menos una evaluación no anulada (no todas las fichas).
+    db.participant.count({ where: { measurements: { some: { voided: false } } } }),
     db.measurement.count({ where: { voided: false } }),
     db.device.count(),
   ]);

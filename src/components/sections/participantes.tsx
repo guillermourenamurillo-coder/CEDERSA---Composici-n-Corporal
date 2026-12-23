@@ -368,7 +368,8 @@ export function ParticipantesSection() {
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="heightCm">Altura (cm) *</Label>
-                  <Input id="heightCm" name="heightCm" type="number" step="0.1" required defaultValue={editing?.heightCm} />
+                  {/* step="any": el navegador no rechaza 182.005; el servidor lo guarda con un decimal (tanda 10). */}
+                  <Input id="heightCm" name="heightCm" type="number" step="any" required defaultValue={editing?.heightCm} />
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="populationCategory">Categoría</Label>

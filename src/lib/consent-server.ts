@@ -419,3 +419,22 @@ export async function participantHasServiceConsent(participant: {
   const state = await effectiveParticipantConsent(participant, "SERVICIO");
   return state?.granted === true;
 }
+
+// Cuentas USUARIO (tanda 10): sin el consentimiento de SERVICIO de la versión
+// vigente, el servidor no entrega sus datos (ficha, evaluaciones, PDF). Es la
+// misma condición que abre el diálogo de consentimiento (needsServiceConsent).
+// Quedan abiertas /api/me (sesión), /api/me/consent (para aceptarlo) y
+// /api/me/password. Devuelve la respuesta 403, o null si puede seguir (o si
+// el rol no es USUARIO).
+export async function usuarioServiceConsentDenied(user: {
+  id: string;
+  role: string;
+}): Promise<Response | null> {
+  if (user.role !== "USUARIO") return null;
+  if (await hasCurrentServiceConsent(user.id)) return null;
+  return consentDeniedResponse(
+    "SERVICE_CONSENT_MISSING",
+    "Para ver sus datos debe aceptar el consentimiento de uso del servicio vigente. " +
+      "Recargue la página y acéptelo en el aviso que aparece."
+  );
+}

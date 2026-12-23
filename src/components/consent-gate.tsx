@@ -133,6 +133,12 @@ export function ConsentGate() {
       const d = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(d.error || "No se pudo registrar el consentimiento.");
       queryClient.setQueryData(["me-consent"], d);
+      // Desde la tanda 10 el servidor no entrega los datos de la cuenta sin
+      // este consentimiento: lo que se pidió mientras el aviso estaba abierto
+      // respondió 403 y se vuelve a pedir ahora.
+      queryClient.invalidateQueries({
+        predicate: (q) => q.queryKey[0] !== "me-consent",
+      });
       toast.success("Consentimiento registrado");
     } catch (e: any) {
       setSubmitError(e.message || "No se pudo registrar el consentimiento.");

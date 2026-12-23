@@ -8,7 +8,8 @@ import {
   logAction,
   canViewParticipant,
 } from "@/lib/permissions";
-import { recordConsent, applyAccountResearchConsentOnLink, effectiveParticipantConsent } from "@/lib/consent-server";
+import { roundHeightCm } from "@/lib/measurements/validate";
+import { recordConsent, applyAccountResearchConsentOnLink, effectiveParticipantConsent, usuarioServiceConsentDenied } from "@/lib/consent-server";
 
 // GET /api/participants/[id] — ficha completa del participante.
 // Solo ADMIN y EVALUADOR (INVESTIGADOR: rol de datos anónimos, sin fichas).
@@ -16,6 +17,9 @@ import { recordConsent, applyAccountResearchConsentOnLink, effectiveParticipantC
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const user = await getAppSession();
   if (!user) return unauthorizedResponse();
+  // Cuenta USUARIO sin consentimiento de servicio vigente: 403 (tanda 10).
+  const consentDenied = await usuarioServiceConsentDenied(user);
+  if (consentDenied) return consentDenied;
   const { id } = await params;
   const p = await db.participant.findUnique({
     where: { id },
@@ -127,7 +131,7 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
       email: newEmail,
       sex: body.sex ?? existing.sex,
       birthDate: body.birthDate ? new Date(body.birthDate) : existing.birthDate,
-      heightCm: body.heightCm ? Number(body.heightCm) : existing.heightCm,
+      heightCm: body.heightCm ? roundHeightCm(Number(body.heightCm)) : existing.heightCm,
       physicalActivity: body.physicalActivity ?? existing.physicalActivity,
       populationCategory: body.populationCategory ?? existing.populationCategory,
       isAthlete: body.isAthlete ?? existing.isAthlete,

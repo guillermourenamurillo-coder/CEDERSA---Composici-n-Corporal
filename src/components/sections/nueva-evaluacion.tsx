@@ -207,7 +207,7 @@ export function NuevaEvaluacionSection() {
 }
 
 function NuevaEvaluacionInner() {
-  const { selectedParticipantId, selectParticipant, setSection } = useAppStore();
+  const { selectedParticipantId, selectParticipant, setSection, viewEvolutionFor } = useAppStore();
   // Invalida la lista de dispositivos tras registrar un equipo «Otro» (tanda 7).
   const queryClient = useQueryClient();
   const [step, setStep] = useState(0);
@@ -788,6 +788,10 @@ function NuevaEvaluacionInner() {
       // La frecuencia guardada no se reemplaza por la del dispositivo.
       frequencyEditedRef.current = true;
       setParticipantId(f.participantId);
+      // resetForm() vació la persona elegida en el resto de la app; si el
+      // borrador es de la misma ficha que ya estaba, participantId no cambia y
+      // el efecto no la vuelve a fijar: se fija aquí (tanda 10).
+      selectParticipant(f.participantId);
       setDataOrigin(f.dataOrigin || "MANUAL");
       setDeviceId(f.deviceId || "");
       setOtroFabricante(f.otroFabricante || "");
@@ -1753,7 +1757,13 @@ function NuevaEvaluacionInner() {
                       participant?.consentState?.correo?.granted ?? false
                     }
                   />
-                  <Button size="sm" variant="outline" onClick={() => setSection("evolucion")}>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() =>
+                      participantId ? viewEvolutionFor(participantId) : setSection("evolucion")
+                    }
+                  >
                     Ver evolución del participante
                   </Button>
                   <Button size="sm" variant="outline" onClick={() => setSection("reportes")}>

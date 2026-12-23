@@ -5,6 +5,7 @@ import {
   unauthorizedResponse,
   notFoundResponse,
 } from "@/lib/permissions";
+import { usuarioServiceConsentDenied } from "@/lib/consent-server";
 
 // GET /api/me/measurements — devuelve las mediciones del USUARIO autenticado.
 // Solo aplica a rol USUARIO. Incluye la evolución completa con device y equation.
@@ -12,6 +13,9 @@ import {
 export async function GET(req: NextRequest) {
   const user = await getAppSession();
   if (!user) return unauthorizedResponse();
+  // Cuenta USUARIO sin consentimiento de servicio vigente: 403 (tanda 10).
+  const consentDenied = await usuarioServiceConsentDenied(user);
+  if (consentDenied) return consentDenied;
   if (user.role !== "USUARIO") {
     return Response.json(
       { error: "Este endpoint es exclusivo para rol USUARIO." },

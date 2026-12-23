@@ -399,7 +399,11 @@ export function MiEvolucionSection() {
     queryFn: async () => {
       const r = await fetch("/api/me/participant");
       if (r.status === 404) return null;
-      if (!r.ok) throw new Error("Error al cargar sus datos");
+      if (!r.ok) {
+        // 403 sin consentimiento de servicio (tanda 10): se muestra el motivo.
+        const d = await r.json().catch(() => ({}));
+        throw new Error(d.error || "Error al cargar sus datos");
+      }
       return r.json();
     },
   });

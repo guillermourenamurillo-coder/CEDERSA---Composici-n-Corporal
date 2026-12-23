@@ -8,6 +8,7 @@ import {
   logAction,
   canViewParticipant,
 } from "@/lib/permissions";
+import { usuarioServiceConsentDenied } from "@/lib/consent-server";
 
 // GET /api/measurements/[id] — detalle de una medición.
 // Solo ADMIN y EVALUADOR: el detalle muestra la ficha y los datos personales.
@@ -16,6 +17,9 @@ import {
 export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const user = await getAppSession();
   if (!user) return unauthorizedResponse();
+  // Cuenta USUARIO sin consentimiento de servicio vigente: 403 (tanda 10).
+  const consentDenied = await usuarioServiceConsentDenied(user);
+  if (consentDenied) return consentDenied;
   if (user.role === "INVESTIGADOR") return forbiddenResponse();
   const { id } = await params;
   const m = await db.measurement.findUnique({

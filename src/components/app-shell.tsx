@@ -262,7 +262,7 @@ export function AppShell() {
       </header>
 
       <div className="flex flex-1 min-h-0">
-        <aside className="hidden md:flex w-60 flex-col border-r bg-sidebar sticky top-16 h-[calc(100vh-4rem)]">
+        <aside className="hidden md:flex w-60 flex-col border-r bg-sidebar sticky top-16 h-[calc(100vh-4rem)] overflow-y-auto">
           <div className="px-4 py-4 border-b">
             <div className="flex items-center gap-2">
               <Image

@@ -8,6 +8,7 @@ import {
   logAction,
   canViewParticipant,
 } from "@/lib/permissions";
+import { usuarioServiceConsentDenied } from "@/lib/consent-server";
 import { buildMeasurementReport } from "@/lib/report/build";
 
 // POST /api/reports/[measurementId]/generate-pdf — genera el reporte PDF.
@@ -31,6 +32,9 @@ export async function POST(
 ) {
   const user = await getAppSession();
   if (!user) return unauthorizedResponse();
+  // Cuenta USUARIO sin consentimiento de servicio vigente: 403 (tanda 10).
+  const consentDenied = await usuarioServiceConsentDenied(user);
+  if (consentDenied) return consentDenied;
   if (user.role === "INVESTIGADOR") return forbiddenResponse();
   const { measurementId } = await params;
 

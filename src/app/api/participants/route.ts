@@ -6,6 +6,7 @@ import {
   unauthorizedResponse,
   logAction,
 } from "@/lib/permissions";
+import { roundHeightCm } from "@/lib/measurements/validate";
 import { recordConsent, applyAccountResearchConsentOnLink, effectiveConsentStatesForParticipants } from "@/lib/consent-server";
 
 // GET /api/participants — lista de participantes.
@@ -129,7 +130,7 @@ export async function POST(req: NextRequest) {
       email,
       sex: body.sex,
       birthDate: new Date(body.birthDate),
-      heightCm: Number(body.heightCm),
+      heightCm: roundHeightCm(Number(body.heightCm)),
       physicalActivity: body.physicalActivity || null,
       populationCategory: body.populationCategory || null,
       isAthlete: !!body.isAthlete,

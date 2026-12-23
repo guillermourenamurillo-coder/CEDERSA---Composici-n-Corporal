@@ -95,7 +95,15 @@ export function parseMeasurementField(
         `(${spec.min}–${spec.max}${spec.unit ? ` ${spec.unit}` : ""}). Revise el valor.`,
     };
   }
+  // La estatura se guarda con un decimal (tanda 10): 182.005 → 182.0.
+  if (spec.field === "heightCm") n = roundHeightCm(n);
   return { ok: true, value: n };
+}
+
+// Estatura en cm redondeada a un decimal (la precisión del tallímetro). Se
+// usa al guardar evaluaciones (manual e importación) y fichas.
+export function roundHeightCm(n: number): number {
+  return Math.round(n * 10) / 10;
 }
 
 // Parsea todos los campos numéricos del cuerpo de una medición. Devuelve el

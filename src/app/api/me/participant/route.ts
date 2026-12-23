@@ -4,6 +4,7 @@ import {
   unauthorizedResponse,
   notFoundResponse,
 } from "@/lib/permissions";
+import { usuarioServiceConsentDenied } from "@/lib/consent-server";
 
 // GET /api/me/participant — devuelve el Participant vinculado al USUARIO autenticado.
 // Solo aplica a rol USUARIO. Si no hay vínculo, responde 404 con mensaje guía.
@@ -13,6 +14,9 @@ import {
 export async function GET() {
   const user = await getAppSession();
   if (!user) return unauthorizedResponse();
+  // Cuenta USUARIO sin consentimiento de servicio vigente: 403 (tanda 10).
+  const consentDenied = await usuarioServiceConsentDenied(user);
+  if (consentDenied) return consentDenied;
   if (user.role !== "USUARIO") {
     return Response.json(
       { error: "Este endpoint es exclusivo para rol USUARIO." },

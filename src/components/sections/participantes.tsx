@@ -80,6 +80,7 @@ interface ConsentState {
   source?: "FICHA";
   notes?: string | null;
   byName?: string | null;
+  neverGranted?: boolean;
 }
 
 interface ParticipantConsentState {
@@ -143,16 +144,16 @@ function ConsentStateInfo({
         <>
           <span
             className={`
-              font-medium ${state.granted ? "text-foreground" : "text-cedersa-red"}
+              font-medium ${state.granted || state.neverGranted ? "text-foreground" : "text-cedersa-red"}
             `}
           >
-            {state.granted ? "otorgado" : "retirado"}
+            {state.granted ? "otorgado" : state.neverGranted ? "no otorgado" : "retirado"}
           </span>
           {state.createdAt && <> el {fmtDate(state.createdAt)}</>}
           {" "}· método {state.method === "PAPEL" ? "papel" : "electrónico"}
           {state.byName && (
             <>
-              {" "}· {state.method === "PAPEL" ? "registrado por" : "otorgado por"}{" "}
+              {" "}· {state.method === "PAPEL" || !state.granted ? "registrado por" : "otorgado por"}{" "}
               {state.byName}
             </>
           )}

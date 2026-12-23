@@ -112,6 +112,7 @@ interface MyConsentState {
         method: string;
         createdAt: string | null;
         source?: "FICHA";
+        neverGranted?: boolean;
       }
     | null;
   // Estado EFECTIVO del consentimiento CORREO: cuenta + ficha vinculada.
@@ -121,6 +122,7 @@ interface MyConsentState {
         textVersion: string;
         method: string;
         createdAt: string | null;
+        neverGranted?: boolean;
       }
     | null;
   participantId: string | null;
@@ -196,7 +198,9 @@ function MyConsentCard() {
                 {research
                   ? research.granted
                     ? "Otorgado"
-                    : "Retirado"
+                    : research.neverGranted
+                      ? "No otorgado"
+                      : "Retirado"
                   : "Sin registro"}
               </Badge>
               {research &&
@@ -333,7 +337,9 @@ function MyEmailConsentCard() {
                 {email
                   ? email.granted
                     ? "Otorgado"
-                    : "Retirado"
+                    : email.neverGranted
+                      ? "No otorgado"
+                      : "Retirado"
                   : "Sin registro"}
               </Badge>
               {email && email.createdAt && (

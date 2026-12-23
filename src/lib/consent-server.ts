@@ -21,6 +21,10 @@ export interface ConsentStateDTO {
   // Quién otorgó/retiró (cuenta vinculada, ELECTRONICO) o registró (personal,
   // PAPEL) el registro vigente. Solo informativo para la ficha.
   byName?: string | null;
+  // true cuando el estado vigente es "no" y nunca hubo un registro otorgado
+  // de este tipo (cuenta ni ficha): la pantalla dice "no otorgado" en vez de
+  // "retirado" (p. ej. no marcó la casilla al registrarse). Tanda 11.
+  neverGranted?: boolean;
 }
 
 function toState(r: ConsentRecord): ConsentStateDTO {
@@ -31,6 +35,37 @@ function toState(r: ConsentRecord): ConsentStateDTO {
     createdAt: r.createdAt.toISOString(),
     notes: r.notes,
   };
+}
+
+// ¿Hubo alguna vez un registro OTORGADO de este tipo para la cuenta o la
+// ficha? Distingue "no otorgado" de "retirado" (tanda 11).
+async function everGranted(
+  kind: ConsentKind,
+  userId: string | null,
+  participantId: string | null
+): Promise<boolean> {
+  const or = [
+    ...(userId ? [{ userId }] : []),
+    ...(participantId ? [{ participantId }] : []),
+  ];
+  if (or.length === 0) return false;
+  const r = await db.consentRecord.findFirst({
+    where: { kind, granted: true, OR: or },
+    select: { id: true },
+  });
+  return r !== null;
+}
+
+// Marca neverGranted en un estado "no" sin ningún otorgamiento previo.
+async function markNeverGranted(
+  state: ConsentStateDTO | null,
+  kind: ConsentKind,
+  userId: string | null,
+  participantId: string | null
+): Promise<ConsentStateDTO | null> {
+  if (!state || state.granted || state.source) return state;
+  if (!(await everGranted(kind, userId, participantId))) state.neverGranted = true;
+  return state;
 }
 
 // Último registro del tipo para una cuenta (estado vigente de la cuenta).
@@ -126,7 +161,9 @@ export async function effectiveResearchConsent(
     accountRecord && fichaRecord
       ? newerConsentRecord(accountRecord, fichaRecord)
       : accountRecord ?? fichaRecord;
-  if (effective) return toState(effective);
+  if (effective) {
+    return markNeverGranted(toState(effective), "INVESTIGACION", userId, p?.id ?? null);
+  }
   // Sin registros: la ficha con consentimiento de papel cuenta como
   // otorgado (sin fecha y sin inventar un registro histórico).
   if (p?.consentDataUse) {
@@ -162,7 +199,9 @@ export async function effectiveParticipantConsent(
     pRecord && uRecord
       ? newerConsentRecord(pRecord, uRecord)
       : pRecord ?? uRecord;
-  if (effective) return toState(effective);
+  if (effective) {
+    return markNeverGranted(toState(effective), kind, participant.linkedUserId, participant.id);
+  }
   if (kind === "INVESTIGACION" && participant.consentDataUse) {
     return {
       granted: true,
@@ -227,9 +266,16 @@ export async function effectiveConsentStatesForParticipants(
   // más reciente al final.
   const byParticipant = new Map<string, RecordWithName>();
   const byUser = new Map<string, RecordWithName>();
+  // Fichas y cuentas con algún registro OTORGADO por tipo (para distinguir
+  // "no otorgado" de "retirado", tanda 11).
+  const everGrantedKeys = new Set<string>();
   for (const r of records as RecordWithName[]) {
     if (r.participantId) byParticipant.set(`${r.participantId}|${r.kind}`, r);
     if (r.userId) byUser.set(`${r.userId}|${r.kind}`, r);
+    if (r.granted) {
+      if (r.participantId) everGrantedKeys.add(`p|${r.participantId}|${r.kind}`);
+      if (r.userId) everGrantedKeys.add(`u|${r.userId}|${r.kind}`);
+    }
   }
   const toDto = (r: RecordWithName | undefined): ConsentStateDTO | null =>
     r
@@ -252,7 +298,17 @@ export async function effectiveConsentStatesForParticipants(
       // lo devolvería intacto; con undefined se comporta igual (a ?? b).
       const effective =
         a && b ? newerConsentRecord(a, b) : a ?? b;
-      if (effective) return toDto(effective);
+      if (effective) {
+        const dto = toDto(effective)!;
+        if (
+          !dto.granted &&
+          !everGrantedKeys.has(`p|${p.id}|${kind}`) &&
+          !(p.linkedUserId && everGrantedKeys.has(`u|${p.linkedUserId}|${kind}`))
+        ) {
+          dto.neverGranted = true;
+        }
+        return dto;
+      }
       if (kind === "INVESTIGACION" && p.consentDataUse) {
         return {
           granted: true,
@@ -295,7 +351,7 @@ export async function effectiveEmailConsent(
     accountRecord && fichaRecord
       ? newerConsentRecord(accountRecord, fichaRecord)
       : accountRecord ?? fichaRecord;
-  return effective ? toState(effective) : null;
+  return markNeverGranted(effective ? toState(effective) : null, "CORREO", userId, p?.id ?? null);
 }
 
 // Estado de consentimientos de la cuenta autenticada (para /api/me/consent).
